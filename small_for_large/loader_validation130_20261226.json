@@ -1,0 +1,531 @@
+{
+  "schema": "heterogeneous-expert-loader-validation-v1",
+  "status": "passed_load_and_single_request",
+  "observed_at_utc": "2026-12-26T10:14:33.494421+00:00",
+  "host": "80.5.25.130",
+  "container": {
+    "name": "dsv4_sfb_test",
+    "id": "7443b7612dcf5e984d3fb050738bed1a8a06b6d76b09df200e3c7d39ced4023c",
+    "image": "quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm",
+    "image_id": "sha256:0759207ef203f7235f30de7d98b4a43a69322ff1c47008527069da8a9b6d4f15",
+    "state": "running"
+  },
+  "runtime": {
+    "vllm": "0.30.0+empty",
+    "vllm_ascend": "0.30.0.post3.dev16+g7ca06f1da",
+    "backend_path": "/vllm-ascend/vllm_ascend/models/deepseek_v4/model.py",
+    "backend_sha256": "5de2a1aa8fbc66fb788b54f075457110c806e6eab1ee99fb0ed7997c3aa6a328",
+    "backend_backup": "/vllm-ascend/vllm_ascend/models/deepseek_v4/model.py.before_pruning_7fdfedc44a32.bak"
+  },
+  "model": {
+    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/model-top16",
+    "config_sha256": "a06621f06c0f8b095e008ae20ac41bc5e0898ee985a229c14b53cd3ad163a832",
+    "num_experts_per_layer": [
+      256,
+      256,
+      256,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16,
+      16
+    ],
+    "weight_shards": 46,
+    "weights_rewritten_for_fix": false
+  },
+  "configuration": {
+    "npu_count": 16,
+    "tp": 2,
+    "dp": 8,
+    "ep": 16,
+    "pp": 1,
+    "request_concurrency": 1024,
+    "actual_request_count": 1,
+    "selection": ":1",
+    "sampling": {
+      "max_tokens": 512,
+      "seed": 0,
+      "temperature": 1.0,
+      "top_p": 1.0
+    },
+    "routing_capture": false,
+    "hccl_socket_ifname": "enp48s3u1u1",
+    "gloo_socket_ifname": "enp48s3u1u1",
+    "max_num_seqs": 48
+  },
+  "layout": {
+    "workers": 16,
+    "layers_per_worker": 43,
+    "fields": [
+      "num_experts",
+      "num_local_experts",
+      "experts_per_token",
+      "ep_size"
+    ],
+    "expected_per_worker": [
+      [
+        256,
+        16,
+        6,
+        16
+      ],
+      [
+        256,
+        16,
+        6,
+        16
+      ],
+      [
+        256,
+        16,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ],
+      [
+        16,
+        1,
+        6,
+        16
+      ]
+    ],
+    "matching_workers": 16,
+    "worker_names_and_pids": [
+      {
+        "name": "DP0_TP0_EP0",
+        "container_pid": 5821
+      },
+      {
+        "name": "DP0_TP1_EP1",
+        "container_pid": 5822
+      },
+      {
+        "name": "DP1_TP0_EP2",
+        "container_pid": 5814
+      },
+      {
+        "name": "DP1_TP1_EP3",
+        "container_pid": 5818
+      },
+      {
+        "name": "DP2_TP0_EP4",
+        "container_pid": 5791
+      },
+      {
+        "name": "DP2_TP1_EP5",
+        "container_pid": 5812
+      },
+      {
+        "name": "DP3_TP0_EP6",
+        "container_pid": 5813
+      },
+      {
+        "name": "DP3_TP1_EP7",
+        "container_pid": 5817
+      },
+      {
+        "name": "DP4_TP0_EP8",
+        "container_pid": 5790
+      },
+      {
+        "name": "DP4_TP1_EP9",
+        "container_pid": 5811
+      },
+      {
+        "name": "DP5_TP0_EP10",
+        "container_pid": 5819
+      },
+      {
+        "name": "DP5_TP1_EP11",
+        "container_pid": 5820
+      },
+      {
+        "name": "DP6_TP0_EP12",
+        "container_pid": 5750
+      },
+      {
+        "name": "DP6_TP1_EP13",
+        "container_pid": 5785
+      },
+      {
+        "name": "DP7_TP0_EP14",
+        "container_pid": 5751
+      },
+      {
+        "name": "DP7_TP1_EP15",
+        "container_pid": 5784
+      }
+    ]
+  },
+  "acceptance": {
+    "weight_load_completed_workers": 16,
+    "engine_initialization_completed_dp": 8,
+    "health_ready": true,
+    "real_nonempty_result_committed": true,
+    "generation_checks": {
+      "generation_checks": "passed",
+      "dataset_rows": 1319,
+      "selected_rows": 1,
+      "selected_completed": 1,
+      "total_completed_records": 1,
+      "completed_outside_selection": 0,
+      "dataset_sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
+      "validated_route_artifacts": 0,
+      "scope": "generation completeness, dataset identity and optional native route artifacts; no accuracy scoring"
+    },
+    "evaluation_status": "complete",
+    "wrapper_exit_code": 0,
+    "owned_server_processes_removed": true,
+    "port8001_released": true,
+    "container_retained": true
+  },
+  "dataset": {
+    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/test.parquet",
+    "sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
+    "rows": 1319,
+    "selected_ids": [
+      0
+    ],
+    "completed_ids": [
+      0
+    ],
+    "sha256_reverified_against_input_file": true
+  },
+  "result": {
+    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/responses.jsonl",
+    "sha256": "c6d1d11c20fdb6e5daa37dc42d93ab24585ea5f6bc0b2c8d11a787a0bf762e49",
+    "response_characters": 1993,
+    "evaluation_summary": {
+      "evaluation_id": "84c694a1-e4c2-45c3-b22e-d83e108e4bef",
+      "status": "complete",
+      "scope": "completed_results_only",
+      "full_dataset_size": null,
+      "full_dataset_coverage": null,
+      "ids": [
+        0
+      ],
+      "dataset_sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
+      "dataset_identity_status": "consistent_declared_sha256",
+      "dataset_sha256_verified_against_input_files": false,
+      "routed_experts_references": 0,
+      "routed_experts_verified_by_evaluator": false,
+      "input_records_sha256": "72c8d1f5e9d19a098756209ac12c71e849676712c35fc7ce4184c6cb127d5d49",
+      "scorer": {
+        "kind": "default",
+        "callable": "verl.utils.reward_score.default_compute_score"
+      },
+      "execution": "serial; no Ray initialized by this script",
+      "accuracy_definition": "Mean of binary reward scores over evaluated records; null for nonbinary scores",
+      "count": 1,
+      "score_mean": 0.0,
+      "accuracy": 0.0,
+      "correct": 0,
+      "by_data_source": {
+        "openai/gsm8k": {
+          "count": 1,
+          "score_mean": 0.0,
+          "accuracy": 0.0,
+          "correct": 0
+        }
+      },
+      "metrics": {
+        "test_score/openai/gsm8k": 0.0
+      },
+      "input_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/responses.jsonl",
+      "id_source": "file",
+      "details_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/eval.details.jsonl",
+      "summary_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/eval.summary.json"
+    },
+    "generation_progress_seconds": 147.78,
+    "timing_scope": "generation progress bar; excludes model startup and subsequent evaluation"
+  },
+  "logs": {
+    "launcher": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/launcher.log",
+    "server": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/vllm_smoke_20261226T100534_260501280.log",
+    "evaluation": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/smoke_eval_20261226T100534_260501280.log",
+    "run_script": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/run.sh",
+    "run_script_sha256": "a5b9bf6714ade70e99f083811ab303b56136ac24c982c3d1a47b597b5e2c9424"
+  },
+  "cleanup_observations": {
+    "shutdown_tracebacks": 6,
+    "all_tracebacks_after_shutdown_started": true,
+    "message": "API output handlers reported EngineDeadError during owned process-group SIGTERM cleanup; resource_tracker also warned about shared resources. Result commit, completeness check and evaluator completed; no serving process or listening port remained."
+  },
+  "shared_resource_authorization": "User explicitly permitted parallel validation with the existing foreign Ray initialization task; no foreign process or container was modified.",
+  "limits": [
+    "Only GSM8K test row 0 and ordinary decoding validated",
+    "Single-row score 0/1; not a full GSM8K accuracy result",
+    "One actual request does not validate HTTP concurrency 1024 throughput or stability",
+    "No routed-expert capture or token-row alignment validation in this test",
+    "No full 1319-row test, training, MTP, EPLB, PP>1 or redundant-expert validation",
+    "Host 124 was not revalidated"
+  ]
+}

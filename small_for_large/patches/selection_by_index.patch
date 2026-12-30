@@ -1,0 +1,861 @@
+diff --git a/README_zh.md b/README_zh.md
+index 1c09f92..0ac9038 100644
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -130,7 +130,7 @@ python3 "$PROJECT_ROOT/util/main_generation_server.py" \
+ 
+ 生成器先验证数据集、checkpoint 和已提交路由；没有待生成样例时直接结束，不启动服务。有待生成样例时检查端口空闲，检测服务提前退出和启动超时，再等待 HTTP 就绪。它仅管理自身启动的进程组，正常结束、异常或收到中断信号时清理该组。
+ 
+-`main_generation_server.py` 内部启动原生 vLLM 服务，通过 `/v1/chat/completions` 推理，不使用 verl/Ray rollout 或 Hydra 生成参数。请求按 `--selection` 指定的行位置顺序发起；并发大于 1 时，单个写入者按完成顺序逐题保存，因此 JSONL 行序可能与选择顺序不同，记录中的 `extra_info.index` 及对应结果 `id` 保持不变。每题固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
++`main_generation_server.py` 内部启动原生 vLLM 服务，通过 `/v1/chat/completions` 推理，不使用 verl/Ray rollout 或 Hydra 生成参数。请求按 `--selection` 得到的实际 ID 顺序发起；并发大于 1 时，单个写入者按完成顺序逐题保存，因此 JSONL 行序可能与选择顺序不同，记录中的 `extra_info.index` 及对应结果 `id` 保持不变。每题固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
+ 
+ 默认采集全部 train，temperature/top-p 为 1、max-tokens 为 512、seed 为 0。`PROMPT_LENGTH=512` 用于默认总长度预算，不截断输入；超长请求由服务拒绝，应先统一调整准备检查和采集预算。
+ 
+@@ -152,17 +152,17 @@ python3 "$PROJECT_ROOT/util/main_generation_server.py" \
+ 
+ | 环境变量 | 新生成 CLI 参数 | 默认值 |
+ | --- | --- | --- |
+-| `COLLECTION_SELECTION` | `--selection` | `null`，全部数据；支持按输入行位置的 Python 切片与索引列表 |
++| `COLLECTION_SELECTION` | `--selection` | `null`，全部数据；支持实际 index ID、ID 列表及按 ID 数值范围的切片 |
+ | `COLLECTION_RESULTS` | `--output` | `$RUN_DIR/train_responses.jsonl`，已有文件经模式和身份校验后续跑 |
+ | `RESUME_PATH` | `--resume-path` | `null`，可额外导入另一份 checkpoint |
+ | `ROUTES_DIR` | `--routes-dir` | `$RUN_DIR/routed_experts`，完整响应存放位置 |
+ | `REQUEST_CONCURRENCY` | `--request-concurrency` | `02`、`04` 默认值 `1024`；Python CLI 默认 `1`，设为 `1` 恢复严格串行 |
+ 
+ ```bash
+-# 选择行位置 0、3、10，结果 ID 取各行 extra_info.index；标准 GSM8K 中恰好也是 0、3、10。
++# 精确选择 extra_info.index 为 0、3、10 的样例；不存在的 ID 忽略。
+ COLLECTION_SELECTION='[0,3,10]' bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ 
+-# 选择行位置 1、3、5、7、9；其对应 index ID 已提交时会跳过。
++# 按 ID 数值范围选择 1、3、5、7、9 中实际存在的样例；已提交 ID 会跳过。
+ COLLECTION_SELECTION='1:10:2' bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ 
+ # 模式和身份一致时，重跑原命令即可续跑；不再运行 01。
+@@ -181,7 +181,11 @@ COLLECTION_SELECTION='[1,3,4,5,8]' \
+   bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ ```
+ 
+-`--selection` 始终按所有输入依参数顺序拼接后的 Python 行位置选择，再将选中行转换为其 `extra_info.index` ID，并按已提交 ID 集合排除完成记录。例如标准 GSM8K 的 index 等于行位置，已有 ID `{4,7}`，本次选择位置 `[1,3,4,5,8]`，则依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。若输入的 index 为 `[10,3,42]`，选择位置 `[2,0]` 对应 ID `[42,10]`；checkpoint 已有 ID42 时，只生成 ID10。并发时按完成顺序提交，与 JSONL 行序无关。后续 `03` 须使用相同 `COLLECTION_RESULTS` 和 `COLLECTION_SELECTION`；统计仅计选中位置对应的 ID，每个 ID 一次。
++`--selection` 按 `extra_info.index` 的实际 ID 匹配，不按输入行位置选择。`null`、`None` 或省略表示全选，保留输入顺序；列表和单个整数精确匹配实际 ID，不存在的 ID 忽略，列表按给定顺序处理且重复 ID 报错。切片 `start:stop[:step]` 按 ID 数值范围选择，stop 不包含，步长以 start 为锚点，结果按 step 方向排序；step 不能为 0。省略边界时，正向默认从 0 到 `maxID+1`，反向默认从 `maxID` 到 -1。负数是字面 ID 或数值边界，不表示从末尾取位置；`::-1` 按 ID 降序。
++
++例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。对于标准 GSM8K，已有 ID `{4,7}`、本次选择 `[1,3,4,5,8]` 时，依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。并发时按完成顺序提交。后续 `03` 须使用相同 `COLLECTION_RESULTS` 和 `COLLECTION_SELECTION`；统计仅计本次选中的 ID，每个 ID 一次。
++
++选择为空或所选 ID 均已完成时不启动 vLLM；完整性检查允许 0 个选中样例。频次统计仍拒绝空集合，因此空选择不能用于裁剪。
+ 
+ 生成前检查完整输入中每行的 `extra_info.index`：必须存在且为非负整数，不接受 bool、负数、非整数或重复值；检查在 selection 之前执行。GSM8K train/test 各自从 0 编号，拼接两个 split 会产生重复 index，必须分开运行。不修改 `gsm8k.py` 或 Parquet，也不为切换 ID 来源而改写或重新编号历史结果。
+ 
+@@ -250,7 +254,7 @@ TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ 
+ 服务、生成和评分日志分别命名为 `vllm_prune_<时间戳>.log`、`prune_<时间戳>.log`、`prune_eval_<时间戳>.log`。文件名调整后仍保留 `SMOKE_RESULTS`、`SMOKE_SELECTION` 和 `TEST_EVAL_PREFIX` 环境变量接口。旧产物不会自动重命名。只有已记录相同非 thinking 模式、数据与生成配置均匹配的训练集结果才能续跑；旧 thinking 或未记录模式的测试结果应保留，另设新的 `SMOKE_RESULTS` 和 `TEST_EVAL_PREFIX`，避免混用回答或覆盖评分产物。
+ 
+-`04` 的客户端 HTTP 并发由 `REQUEST_CONCURRENCY` 控制，默认 `1024`，可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/04_test_pruned.sh"` 恢复严格串行。它与默认 `MAX_NUM_SEQS=48` 的引擎调度序列上限、DP8 的服务端推理组数含义不同。请求按 selection 指定的行位置顺序发起，单个写入者按完成顺序提交结果；并发不改变选中行的 index ID、每题 `n=1` 或按已提交 ID 跳过的续跑规则。默认并发 `1024` 的实际吞吐收益需按部署测量。
++`04` 的客户端 HTTP 并发由 `REQUEST_CONCURRENCY` 控制，默认 `1024`，可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/04_test_pruned.sh"` 恢复严格串行。它与默认 `MAX_NUM_SEQS=48` 的引擎调度序列上限、DP8 的服务端推理组数含义不同。请求按 selection 得到的实际 ID 顺序发起，单个写入者按完成顺序提交结果；并发不改变选中行的 index ID、每题 `n=1` 或按已提交 ID 跳过的续跑规则。默认并发 `1024` 的实际吞吐收益需按部署测量。
+ 
+ 调整 Top n 时须重新匹配专家并行：例如 Top8 不应沿用 EP16，可在 `04` 配置 `NPU_COUNT=8 TP_SIZE=2 DP_SIZE=4 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`。这不改变源模型采集阶段的 16 设备配置。具体布局仍须满足所用 Ascend 内核约束。
+ 
+@@ -281,4 +285,4 @@ bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ 
+ 续跑只重跑 `02` 及后续需要的阶段，避免 `01` 覆盖数据。某阶段失败时，后续阶段不执行。
+ 
+-详见 [脚本逐行说明](script/README_scripts_zh.md)、[Python 工具说明](util/README_zh.md)、[增量生成与续跑](util/README_incremental_generation.md)、[补丁说明](patches/README_zh.md)。生成和评分的 v0.10.0 补丁保留本次 index ID 变更前的快照，本次变更另存为 `patches/gsm8k_index_ids.patch`，适用基线见补丁说明。正常运行直接使用当前 `util/` 文件，不需要修改已安装的 verl；没有自动修改 vLLM 或 vllm-ascend 的采集补丁。
++详见 [脚本逐行说明](script/README_scripts_zh.md)、[Python 工具说明](util/README_zh.md)、[增量生成与续跑](util/README_incremental_generation.md)、[补丁说明](patches/README_zh.md)。生成和评分的 v0.10.0 补丁保留首次复用 index ID 之前的快照；`patches/gsm8k_index_ids.patch` 记录结果 ID 来源变更，后续 `patches/selection_by_index.patch` 将 selection 改为按实际 ID 选择。两份增量补丁的适用基线见补丁说明。正常运行直接使用当前 `util/` 文件，不需要修改已安装的 verl；没有自动修改 vLLM 或 vllm-ascend 的采集补丁。
+diff --git a/patches/README_zh.md b/patches/README_zh.md
+index fc572a4..d00fb3f 100644
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -20,7 +20,7 @@
+ | `main_eval_v0.10.0.patch` | `verl/trainer/main_eval.py` | 适配增量 JSONL、样例 ID、数据集身份校验及准确率报告；summary 的 `ids` 输出排序合并后的闭区间，details 保留原 ID 和顺序。对应 `util/main_eval.py`。 |
+ | `incremental_generation_v0.10.0.patch` | 上述两个文件 | 前两个补丁的合并版本，便于统一审核或应用。 |
+ 
+-这三个文件保留本次 index ID 变更前相对于官方基线的修改；本次改动另存为下文的 `gsm8k_index_ids.patch`，不回写这些历史补丁。当前脚本直接调用已经修改好的 `util/` 文件，正常运行无需再向镜像中的 verl 应用这些补丁。
++这三个文件保留本次 index ID 变更前相对于官方基线的修改；结果 ID 来源变更另存为下文的 `gsm8k_index_ids.patch`，后续 selection 规则变更另存为 `selection_by_index.patch`，不回写这些历史补丁。当前脚本直接调用已经修改好的 `util/` 文件，正常运行无需再向镜像中的 verl 应用这些补丁。
+ 
+ 如果需要在一份干净的固定提交 verl 检出中复现本次 index ID 变更前的工具快照，先检查补丁，再选择“合并补丁”或“两个单独补丁”中的一种方式。不要将合并补丁与单独补丁重复应用，也不要把这些补丁应用到已经修改的 `util/` 文件。
+ 
+@@ -58,13 +58,13 @@ git -C "$VERL_ROOT" apply "$PROJECT_ROOT/patches/incremental_generation_v0.10.0.
+ 
+ Python 自行启动和清理本地服务。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`、`train_test_id_ranges.patch`、`prune_artifact_names.patch`、`disable_thinking_default.patch` 和本次 `gsm8k_index_ids.patch`。最后一份补丁的基线是本次修改前的当前项目快照；从官方 verl 固定提交应用官方基线补丁只会得到本次 index ID 变更前的两个 Python 工具，不能单凭它们复现当前 ID 语义。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`、`train_test_id_ranges.patch`、`prune_artifact_names.patch`、`disable_thinking_default.patch`、`gsm8k_index_ids.patch` 和后续 `selection_by_index.patch`。最后一份补丁的基线是已复用 index ID、selection 仍按行位置选择的项目快照；从官方 verl 固定提交应用官方基线补丁只会得到本次 index ID 变更前的两个 Python 工具，不能单凭它们复现当前 ID 语义。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+ `image030_runtime_alignment.patch` 的基线是服务启动回迁完成后的项目快照，记录本次双库 0.30 发行版本检查、README 与工具说明、环境参考记录、测试，以及官方基线补丁的更新。它不修改或升级镜像中的 vLLM、vLLM-Ascend，也不回移后续 SP 路由恢复实现。当前项目已包含修改，无需再次应用；用于其他工作副本时先核对基线并执行 `git apply --check`。
+ 
+-上述三份项目迁移补丁均保留各自历史基线；`main_generation_server_v0.10.0.patch`、`main_eval_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 在此前改动中持续更新，本次保留修改前快照；复用 `extra_info.index` 的新语义由独立的 `gsm8k_index_ids.patch` 记录。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
++上述三份项目迁移补丁均保留各自历史基线；`main_generation_server_v0.10.0.patch`、`main_eval_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 在此前改动中持续更新，本次保留修改前快照；复用 `extra_info.index` 的结果 ID 语义由独立的 `gsm8k_index_ids.patch` 记录；selection 按实际 ID 选择的后续变更由 `selection_by_index.patch` 记录。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
+ 
+ ## Top16 默认值与重建器重命名补丁
+ 
+@@ -152,10 +152,22 @@ Python 自行启动和清理本地服务。数据及 checkpoint 校验失败，
+ 
+ 当前项目已包含修改，无需重复应用。`main_generation_server_v0.10.0.patch` 和 `incremental_generation_v0.10.0.patch` 在该次 thinking 改动中同步更新；本次 index ID 变更不回写这些历史补丁。`tests/test_thinking_mode.py` 验证采集/测试请求、模式记录、同模式续跑、旧/异模式拒绝及文件字节保留；这些是 CPU 编排测试，不证明准确率恢复。
+ 
+-## 复用 GSM8K index ID 补丁
++## 复用 GSM8K index ID 补丁（历史增量）
+ 
+-`gsm8k_index_ids.patch` 以本次修改前的当前项目快照为基线，记录生成器从“按输入行位置分配 ID”改为“结果顶层 `id` 复用 `extra_info.index`”，以及下游完整性检查、频次统计与重建回放的相应适配。`--selection` 仍按所有输入按参数顺序拼接后的 Python 行位置选择，再转换为 index ID；请求按 selection 顺序发起，并发时按完成顺序提交。
++`gsm8k_index_ids.patch` 以首次复用 index ID 前的项目快照为基线，记录生成器从“按输入行位置分配 ID”改为“结果顶层 `id` 复用 `extra_info.index`”，以及下游完整性检查、频次统计与重建回放的相应适配。该历史增量中 `--selection` 仍按行位置选择；当前规则已由下面的 `selection_by_index.patch` 改为按实际 ID 选择。历史补丁内容保持原样。
+ 
+ 完整输入在选择前即检查 index：缺失、bool、负数、非整数或重复值均拒绝。GSM8K train/test 各自从 0 编号，合并两 split 会冲突，须分开运行。旧 checkpoint 顶层 ID 与其 `extra_info.index` 不一致时拒绝续跑，不迁移或重新编号；标准单 split 的 index 等于行位置，原有 checkpoint 在 SHA256、模型、采样、明确 thinking 模式等全部校验通过后仍可使用。补丁不修改官方 `gsm8k.py`、源 Parquet 或既有结果文件。
+ 
+ 当前项目文件已包含修改，无需重复应用。用于其他项目副本时先核对基线，并执行 `git apply --check`；它是项目增量补丁，与官方 verl 基线补丁的路径和基线不同，不能直接混用。历史 `.patch` 内容保持原样。
++
++## 按实际 index ID 选择样例补丁
++
++`selection_by_index.patch` 以已经复用 `extra_info.index` 作为结果 ID、但 selection 仍按行位置选择的项目快照为基线，记录生成、完整性检查、频次统计和重建回放共用的实际 ID 选择规则。`gsm8k_index_ids.patch` 等历史补丁不回写。
++
++`--selection` 按 `extra_info.index` 的实际 ID 匹配，不按输入行位置选择。`null`、`None` 或省略表示全选，保留输入顺序；列表和单个整数精确匹配实际 ID，不存在的 ID 忽略，列表按给定顺序处理且重复 ID 报错。切片 `start:stop[:step]` 按 ID 数值范围选择，stop 不包含，步长以 start 为锚点，结果按 step 方向排序；step 不能为 0。省略边界时，正向默认从 0 到 `maxID+1`，反向默认从 `maxID` 到 -1。负数是字面 ID 或数值边界，不表示从末尾取位置；`::-1` 按 ID 降序。
++
++例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。
++
++选择为空或所选 ID 均已完成时不启动 vLLM；完整性检查允许 0 个选中样例。频次统计仍拒绝空集合，因此空选择不能用于裁剪。
++
++当前项目文件已包含修改，无需重复应用。其他项目副本应先核对基线，并执行 `git apply --check`。补丁不改写 GSM8K 预处理脚本、源数据、既有 checkpoint、历史频次或模型权重；现有结果仍须通过 ID/index、数据集 SHA256、模型和采样等续跑校验。
+diff --git a/script/README_scripts_zh.md b/script/README_scripts_zh.md
+index e4ca4aa..20d5e05 100644
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -33,6 +33,12 @@ EP 不是额外再乘一次的设备维度：默认 TP2×DP8 使用 16 个设备
+ 
+ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常触发退出，并保留管道失败；变量:-默认值 保留外层非空覆盖值，变量:?提示 要求必填；双引号保留路径空格；数组通过整组双引号展开逐项传参；行尾反斜杠续行；2>&1 加 tee 同时显示并保存输出。生成入口使用 argparse 的 --选项 值；main_eval.py 继续使用原有 Hydra key=value / +key=value 语法。
+ 
++`--selection` 按 `extra_info.index` 的实际 ID 匹配，不按输入行位置选择。`null`、`None` 或省略表示全选，保留输入顺序；列表和单个整数精确匹配实际 ID，不存在的 ID 忽略，列表按给定顺序处理且重复 ID 报错。切片 `start:stop[:step]` 按 ID 数值范围选择，stop 不包含，步长以 start 为锚点，结果按 step 方向排序；step 不能为 0。省略边界时，正向默认从 0 到 `maxID+1`，反向默认从 `maxID` 到 -1。负数是字面 ID 或数值边界，不表示从末尾取位置；`::-1` 按 ID 降序。
++
++例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。
++
++选择为空或所选 ID 均已完成时不启动 vLLM；完整性检查允许 0 个选中样例。频次统计仍拒绝空集合，因此空选择不能用于裁剪。
++
+ ## 00_config.sh：设置共享路径
+ 
+ 输入是调用者事先导出的 `SOURCE_MODEL` 和 `RUN_DIR`，以及可选的 `DATA_DIR`。输出是当前 Shell 及其后续子进程可使用的项目路径和数据路径。该脚本由 01—04 脚本通过 `source` 加载；单独执行 `bash 00_config.sh` 时，变量只属于它及其子进程，无法写回调用者的 Shell。
+@@ -96,7 +102,7 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 5 | <code># Native HTTP routes replace the old patched forward-pass text logger.</code> | 注释：通过 HTTP 原生返回路由，替代原先在前向中打补丁写文本的方式。 |
+ | 6 | <code>export VLLM_USE_V2_MODEL_RUNNER=1</code> | 固定启用当前镜像原生路由采集所要求的 V2 Model Runner；Python 与其启动的 vLLM 子进程继承该环境变量。 |
+ | 7 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
+-| 8 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
++| 8 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的实际 index ID 选择，可用 ID、列表或按 ID 数值范围的切片；null 为全量并保留输入顺序；需在 02/03 使用同一值；非空外层值优先。 |
+ | 9 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
+ | 10 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
+ | 12 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
+@@ -142,7 +148,7 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 54 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，02 默认传入 1024。按选择顺序发起、按完成顺序逐题保存，与服务端调度上限和 DP 数不同。 |
+ | 55 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+ | 56 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
+-| 57 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按输入行位置选择样例；null 为全量，结果 ID 复用所选行的 `extra_info.index`，不按位置重新编号。 |
++| 57 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按实际 `extra_info.index` ID 选择样例；null 全选且保留输入顺序，列表按给定 ID 顺序，切片按 ID 数值范围及步长方向；不存在的 ID 忽略，重复 ID 拒绝。 |
+ | 58 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
+ | 59 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
+ | 60 | <code>  --disable-thinking</code> | 显式关闭专门的 thinking 模式；请求发送 `chat_template_kwargs.enable_thinking=false`，并将模式写入结果元数据以检查续跑。 |
+@@ -155,7 +161,7 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 67 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
+ | 68 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
+ | 69 | <code>fi</code> | 结束条件分支。 |
+-| 70 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，按 selection 指定的行位置顺序发起 n=1 非流式请求，以有界窗口持续补位；单个写入者按完成顺序先保存路由，再逐题 fsync 提交 JSONL 并更新进度。失败保留已提交结果，取消并等待在途任务，再清理自有服务。 |
++| 70 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，按 selection 得到的实际 ID 顺序发起 n=1 非流式请求，以有界窗口持续补位；单个写入者按完成顺序先保存路由，再逐题 fsync 提交 JSONL 并更新进度。失败保留已提交结果，取消并等待在途任务，再清理自有服务。 |
+ | 71 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ | 73 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
+ | 74 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
+@@ -179,7 +185,7 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 6 | <code>export TOP_N="${TOP_N:-16}"</code> | 设置学习型 MoE 层保留的专家数，默认 16；前三层 hash 专家全部保留；非空外层值优先。 |
+ | 7 | <code>export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+ | 8 | <code>export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"</code> | 指定 02 已保存的结果 JSONL，必须与实际采集结果一致；本阶段只读取它，不生成或续跑回答。 |
+-| 9 | <code>export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
++| 9 | <code>export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"</code> | 设置完整 train 文件的实际 index ID 选择，可用 ID、列表或按 ID 数值范围的切片；null 为全量并保留输入顺序；需在 02/03 使用同一值；非空外层值优先。 |
+ | 11 | <code>python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \</code> | 裁剪前再次检查采集产物，失败则不继续统计或写模型。 |
+ | 12 | <code>  --dataset "$DATA_DIR/train.parquet" --results "$COLLECTION_RESULTS" \</code> | 指定采集使用的完整 Parquet 及结果 JSONL，用于核对数据集身份和 `extra_info.index` ID。 |
+ | 13 | <code>  --selection "$COLLECTION_SELECTION" --require-routes</code> | 要求所选 ID 全部完成，并严格验证对应原生路由文件；不会把缺失路由当作零频次。 |
+@@ -188,7 +194,7 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 17 | <code># Only committed, selected sample IDs contribute, once per sample.</code> | 注释：只统计已提交且本次选中的样例，每个原始 ID 只计算一次。 |
+ | 18 | <code>python3 "$UTIL_DIR/merge_topk_logs.py" \</code> | 汇总选中且已提交的原生路由，每个样例一次；沿用旧文件名，但不再合并 rank 文本。 |
+ | 19 | <code>  --results "$COLLECTION_RESULTS" --output "$frequency_dir" \</code> | 只统计该结果文件引用的已提交路由，将频次数组和带输入哈希的清单写入新的频次目录；不扫描孤立响应文件。 |
+-| 20 | <code>  --dataset "$DATA_DIR/train.parquet" --selection "$COLLECTION_SELECTION" \</code> | 使用完整数据集校验 SHA256，并只对本次选中行的 index ID 统计；结果中已导入但本次未选中的 ID 不计入频次。 |
++| 20 | <code>  --dataset "$DATA_DIR/train.parquet" --selection "$COLLECTION_SELECTION" \</code> | 使用完整数据集校验 SHA256，并只对本次按 index 匹配到的实际 ID 统计；空集合报错，不能用于裁剪；结果中已导入但本次未选中的 ID 不计入频次。 |
+ | 21 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 要求路由对应本例的 43 层、256 原始专家和 top-6 结构；前三层按 hash 层处理，后续层检查 top-k 专家不重复。 |
+ | 23 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" --self-test</code> | 仅当前 Python 禁用设备后端自动加载，运行重建器 CPU 自检。 |
+ | 24 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" \</code> | 仅当前 Python 禁用设备后端自动加载，启动按频次重建权重，不运行 NPU 推理。 |
+@@ -245,14 +251,14 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 38 | <code>  --model &quot;$OUTPUT_MODEL&quot; --ep-size &quot;$((TP_SIZE * DP_SIZE))&quot; &#92;</code> | 读取裁剪模型的每层专家数，校验每层专家数都能被本次 EP 大小整除；默认 EP 为 TP2×DP8=16。 |
+ | 39 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入实际 PP 配置，当前异构加载适配仅允许 PP1；不修改模型权重或数据。 |
+ | 40 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 42 | <code># Select against the complete train file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 train 文件按行位置选择样例，结果复用其 index ID，指纹仍对应整份 train 文件。 |
++| 42 | <code># Select against the complete train file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 train 文件按实际 index ID 选择样例，结果保留其 ID，指纹仍对应整份 train 文件。 |
+ | 43 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
+ | 44 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; &#92;</code> | 指定完整训练集 Parquet，保留完整文件指纹，结果 ID 取所选行的 `extra_info.index`。 |
+ | 45 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
+ | 46 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+ | 47 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+ | 48 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 49 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按 selection 指定的行位置顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
++| 49 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按 selection 得到的实际 ID 顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
+ | 50 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+ | 51 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+ | 52 | <code>  --server-log &quot;$RUN_DIR/vllm_prune_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+@@ -263,14 +269,14 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 57 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot; &#92;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，04 默认传入 1024。按选择顺序发起、按完成顺序逐题保存，记录中的原始 ID 保持不变。 |
+ | 58 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+ | 59 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
+-| 60 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按输入行位置选择样例；null 为全量，结果 ID 复用所选行的 `extra_info.index`，不按位置重新编号。 |
++| 60 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按实际 `extra_info.index` ID 选择样例；null 全选且保留输入顺序，列表按给定 ID 顺序，切片按 ID 数值范围及步长方向；不存在的 ID 忽略，重复 ID 拒绝。 |
+ | 61 | <code>  --disable-thinking &#92;</code> | 显式关闭专门的 thinking 模式；请求发送 `chat_template_kwargs.enable_thinking=false`，与采集保持一致，并保存模式用于续跑核验。 |
+ | 62 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
+ | 63 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+ | 64 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/prune_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ | 66 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+ | 67 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 train 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+-| 68 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求选中行对应的 index ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
++| 68 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求选中的实际 index ID 均已有结果；允许 0 个选中样例；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+ | 69 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+ | 70 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+ | 71 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+diff --git a/tests/test_dataset_index_ids.py b/tests/test_dataset_index_ids.py
+index bde6204..2ae227a 100644
+--- a/tests/test_dataset_index_ids.py
++++ b/tests/test_dataset_index_ids.py
+@@ -30,8 +30,9 @@ class AssignIndexTests(unittest.TestCase):
+         assigned = generation.assign_sample_ids(source)
+         self.assertEqual([row["id"] for row in assigned], [10, 3, 42])
+         self.assertEqual(source, original)
+-        self.assertEqual([row["id"] for row in generation.select_pending(assigned, "[2,0]", {42})], [10])
+-        self.assertEqual([row["id"] for row in generation.select_pending(assigned, "::-1", set())], [42, 3, 10])
++        self.assertEqual(generation.select_pending(assigned, "[2,0]", {42}), [])
++        self.assertEqual([row["id"] for row in generation.select_pending(assigned, "[42,999,10]", {42})], [10])
++        self.assertEqual([row["id"] for row in generation.select_pending(assigned, "::-1", set())], [42, 10, 3])
+ 
+     def test_missing_invalid_and_duplicate_indices_are_rejected(self):
+         for extra_info in (None, {}, {"index": None}, {"index": True}, {"index": -1},
+@@ -42,6 +43,64 @@ class AssignIndexTests(unittest.TestCase):
+             generation.assign_sample_ids([source_row(0), source_row(0, split="test")])
+ 
+ 
++class IndexSelectionTests(unittest.TestCase):
++    def test_none_and_null_preserve_input_order(self):
++        for selection in (None, "null", "None"):
++            with self.subTest(selection=selection):
++                self.assertEqual(generation.parse_selection(selection, [10, 3, 42]), [10, 3, 42])
++
++    def test_explicit_ids_are_matched_exactly_in_requested_order(self):
++        cases = [
++            ("[2,0]", []),
++            ("[42,999,10]", [42, 10]),
++            ([42, 999, 10], [42, 10]),
++            (42, [42]),
++            ("42", [42]),
++            ("[-1]", []),
++            ("[-1,3]", [3]),
++            (-1, []),
++        ]
++        for selection, expected in cases:
++            with self.subTest(selection=selection):
++                self.assertEqual(generation.parse_selection(selection, [10, 3, 42]), expected)
++
++    def test_slices_filter_numeric_id_ranges_and_anchor_step_at_start(self):
++        cases = [
++            (":", [3, 10, 42]),
++            ("2:11:2", [10]),
++            ("3:11:2", [3]),
++            (":11:2", [10]),
++            ("10:43:16", [10, 42]),
++            ("42:2:-13", [42, 3]),
++            ("::-1", [42, 10, 3]),
++            ("::-2", [42, 10]),
++            ("10::-1", [10, 3]),
++            ("-1:11:2", [3]),
++            ("10:-1:-1", [10, 3]),
++            ("3:10", [3]),
++            ("42:10:-1", [42]),
++        ]
++        for selection, expected in cases:
++            with self.subTest(selection=selection):
++                self.assertEqual(generation.parse_selection(selection, [10, 3, 42]), expected)
++
++    def test_empty_available_ids_and_no_matching_ids_return_empty_selection(self):
++        for selection in (None, "null", "[42]", ":", "::-1"):
++            with self.subTest(selection=selection):
++                self.assertEqual(generation.parse_selection(selection, []), [])
++        self.assertEqual(generation.parse_selection("100:200", [10, 3, 42]), [])
++
++    def test_repeated_ids_are_rejected_even_when_the_id_is_absent(self):
++        for selection in ("[10,10]", "[999,999]", [42, 42]):
++            with self.subTest(selection=selection), self.assertRaisesRegex(ValueError, "duplicate"):
++                generation.parse_selection(selection, [10, 3, 42])
++
++    def test_invalid_selector_values_and_zero_step_are_rejected(self):
++        for selection in (True, [True], [1.5], ["10"], "1:10:0"):
++            with self.subTest(selection=selection), self.assertRaises((ValueError, TypeError)):
++                generation.parse_selection(selection, [10, 3, 42])
++
++
+ class IndexWorkflowTests(unittest.TestCase):
+     def setUp(self):
+         self.temporary = tempfile.TemporaryDirectory()
+@@ -74,7 +133,7 @@ class IndexWorkflowTests(unittest.TestCase):
+         ])
+ 
+     def test_capture_and_resume_reuse_indices_and_preserve_committed_bytes(self):
+-        args = self.arguments("capture", "--selection", "[2]", "--capture-routed-experts",
++        args = self.arguments("capture", "--selection", "[42]", "--capture-routed-experts",
+                               "--routes-dir", str(self.root / "routes"))
+         generation.run_generation(args)
+         first_bytes = Path(args.output).read_bytes()
+@@ -84,7 +143,7 @@ class IndexWorkflowTests(unittest.TestCase):
+         generation.validate_routed_artifact(first, **DIMS)
+         self.assertEqual(first["dataset_sha256"], hashlib.sha256(self.original_bytes).hexdigest())
+ 
+-        args.selection = "[2,0]"
++        args.selection = "[42,999,10]"
+         self.requests.clear()
+         generation.run_generation(args)
+         self.assertEqual([request["messages"][0]["content"] for request in self.requests], ["question-train-10"])
+@@ -96,19 +155,34 @@ class IndexWorkflowTests(unittest.TestCase):
+         generation.run_generation(args)
+         self.service.assert_not_called()
+ 
+-    def test_imported_checkpoint_is_subtracted_by_index_after_positional_selection(self):
+-        initial = self.arguments("previous", "--selection", "[2]")
++    def test_imported_checkpoint_is_subtracted_from_requested_ids_in_order(self):
++        initial = self.arguments("previous", "--selection", "[42]")
+         generation.run_generation(initial)
+         previous = Path(initial.output).read_bytes()
+         self.requests.clear()
+-        resumed = self.arguments("resumed", "--selection", "[2,0]", "--resume-path", initial.output)
++        resumed = self.arguments("resumed", "--selection", "[42,999,10]", "--resume-path", initial.output)
+         generation.run_generation(resumed)
+         self.assertEqual([row["id"] for row in generation.read_results(resumed.output)], [42, 10])
+         self.assertEqual(len(self.requests), 1)
+         self.assertEqual(Path(initial.output).read_bytes(), previous)
+ 
++    def test_selection_matches_indices_instead_of_row_positions_and_skips_service_when_empty(self):
++        args = self.arguments("empty", "--selection", "[2,0]")
++        generation.run_generation(args)
++        self.service.assert_not_called()
++        self.assertEqual(self.requests, [])
++        if Path(args.output).exists():
++            self.assertEqual(generation.read_results(args.output), [])
++        self.assertEqual(self.dataset.read_bytes(), self.original_bytes)
++
++    def test_numeric_slice_matches_sparse_index_values(self):
++        args = self.arguments("slice", "--selection", "2:11:2")
++        generation.run_generation(args)
++        self.assertEqual([row["id"] for row in generation.read_results(args.output)], [10])
++        self.assertEqual([request["messages"][0]["content"] for request in self.requests], ["question-train-10"])
++
+     def test_old_positional_checkpoint_is_rejected_before_repair_or_service(self):
+-        args = self.arguments("old", "--selection", "[0]")
++        args = self.arguments("old", "--selection", "[10]")
+         generation.run_generation(args)
+         saved = generation.read_results(args.output)[0]
+         saved["id"] = 0  # Historical enumerate-based ID; preprocessing index is 10.
+@@ -123,7 +197,7 @@ class IndexWorkflowTests(unittest.TestCase):
+     def test_duplicate_index_in_unselected_rows_fails_before_output_or_service(self):
+         duplicate = [source_row(10), source_row(3), source_row(3, split="test")]
+         pd.DataFrame(duplicate).to_parquet(self.dataset)
+-        args = self.arguments("invalid", "--selection", "[0]")
++        args = self.arguments("invalid", "--selection", "[10]")
+         with self.assertRaisesRegex(ValueError, "Duplicate extra_info.index=3"):
+             generation.run_generation(args)
+         self.service.assert_not_called()
+@@ -133,7 +207,7 @@ class IndexWorkflowTests(unittest.TestCase):
+         first, second = self.root / "first.parquet", self.root / "second.parquet"
+         pd.DataFrame([source_row(10)]).to_parquet(first)
+         pd.DataFrame([source_row(42)]).to_parquet(second)
+-        args = self.arguments("multi", "--selection", "[1,0]")
++        args = self.arguments("multi", "--selection", "[42,999,10]")
+         args.dataset = [str(first), str(second)]
+         generation.run_generation(args)
+         self.assertEqual([row["id"] for row in generation.read_results(args.output)], [42, 10])
+diff --git a/tests/test_native_frequency.py b/tests/test_native_frequency.py
+index a1f79d6..a4dc19f 100644
+--- a/tests/test_native_frequency.py
++++ b/tests/test_native_frequency.py
+@@ -140,10 +140,10 @@ class NativeFrequencyTests(unittest.TestCase):
+         self.assertEqual(loaded["selected_ids"], [0, 2])
+         self.assertEqual(provenance["sample_count"], 2)
+ 
+-    def test_sparse_reordered_indices_use_positions_for_selection_and_ids_for_artifacts(self):
++    def test_sparse_reordered_indices_use_actual_ids_for_selection_and_artifacts(self):
+         self.write_dataset([101, 7, 55, 900])
+         self.checkpoint([self.record(position) for position in (3, 0, 2)])
+-        manifest = self.summarize("[2,0]")
++        manifest = self.summarize("[55,999,101]")
+         self.assertEqual(manifest["selected_ids"], [55, 101])
+         self.assertEqual([source["id"] for source in manifest["sources"]], [55, 101])
+         loaded, provenance = load_frequencies(self.root / "frequencies" / "expert_frequencies.json",
+@@ -151,7 +151,7 @@ class NativeFrequencyTests(unittest.TestCase):
+         self.assertEqual(loaded["selected_ids"], [55, 101])
+         self.assertEqual(provenance["selected_ids"], [55, 101])
+         self.assertEqual(loaded["layers"]["1"]["total"], [0, 4, 4, 4])
+-        checked = self.check_generation("[2,0]", require_routes=True)
++        checked = self.check_generation("[55,999,101]", require_routes=True)
+         self.assertEqual(checked["selected_rows"], 2)
+         self.assertEqual(checked["selected_completed"], 2)
+         self.assertEqual(checked["total_completed_records"], 3)
+@@ -162,9 +162,9 @@ class NativeFrequencyTests(unittest.TestCase):
+         self.write_dataset([101, 7, 55, 900])
+         self.checkpoint([self.record(0), self.record(2)])
+         with self.assertRaisesRegex(ValueError, r"missing IDs: \[7\]"):
+-            self.summarize("[1]")
++            self.summarize("[7]")
+         with self.assertRaisesRegex(ValueError, r"first IDs: \[7\]"):
+-            self.check_generation("[1]")
++            self.check_generation("[7]")
+ 
+     def test_checkpoint_membership_uses_index_set_instead_of_row_count(self):
+         self.write_dataset([101, 7, 55, 900])
+@@ -174,17 +174,34 @@ class NativeFrequencyTests(unittest.TestCase):
+                 record["id"] = unknown_id
+                 self.checkpoint([record])
+                 with self.assertRaisesRegex(ValueError, "outside the complete dataset"):
+-                    self.summarize("[0]")
++                    self.summarize("[101]")
+                 with self.assertRaisesRegex(ValueError, "outside the complete dataset"):
+-                    self.check_generation("[0]")
++                    self.check_generation("[101]")
+ 
+-    def test_selection_does_not_interpret_sparse_id_as_position(self):
++    def test_empty_id_selection_passes_checker_but_does_not_publish_frequencies(self):
+         self.write_dataset([101, 7, 55, 900])
+         self.checkpoint([self.record(0)])
+-        with self.assertRaisesRegex(IndexError, "outside dataset"):
+-            self.summarize("[101]")
+-        with self.assertRaisesRegex(IndexError, "outside dataset"):
+-            self.check_generation("[101]")
++        checked = self.check_generation("[0,2]")
++        self.assertEqual(checked["selected_rows"], 0)
++        self.assertEqual(checked["selected_completed"], 0)
++        self.assertEqual(checked["completed_outside_selection"], 1)
++        with self.assertRaisesRegex(ValueError, "empty selection"):
++            self.summarize("[0,2]")
++        self.assertFalse((self.root / "frequencies").exists())
++
++    def test_numeric_slices_order_sparse_ids_by_value(self):
++        self.write_dataset([101, 7, 55, 900])
++        self.checkpoint([self.record(position) for position in (0, 1, 2)])
++        forward = self.summarize("7:102", output_name="forward")
++        self.assertEqual(forward["selected_ids"], [7, 55, 101])
++        reverse = self.summarize("101:6:-1", output_name="reverse")
++        self.assertEqual(reverse["selected_ids"], [101, 55, 7])
++
++    def test_null_selection_retains_dataset_id_order(self):
++        self.write_dataset([101, 7, 55, 900])
++        self.checkpoint([self.record(position) for position in (3, 2, 0, 1)])
++        manifest = self.summarize(None)
++        self.assertEqual(manifest["selected_ids"], [101, 7, 55, 900])
+ 
+     def test_train_and_test_repeated_indices_are_rejected_before_summarizing(self):
+         rows = to_jsonable(pd.read_parquet(self.dataset).to_dict(orient="records"))
+@@ -202,7 +219,7 @@ class NativeFrequencyTests(unittest.TestCase):
+         self.write_dataset([1, 0, 2, 3])
+         self.checkpoint([self.record(0, saved_id=0)])
+         with self.assertRaisesRegex(ValueError, "id differs from extra_info.index"):
+-            self.check_generation("[1]")
++            self.check_generation("[0]")
+ 
+     def test_checker_rejects_legacy_checkpoint_without_index(self):
+         for missing in ("extra_info", "index"):
+@@ -219,7 +236,7 @@ class NativeFrequencyTests(unittest.TestCase):
+     def test_rebuild_rejects_self_consistent_legacy_positional_id_frequencies(self):
+         self.write_dataset([101, 7, 55, 900])
+         self.checkpoint([self.record(0)])
+-        self.summarize("[0]")
++        self.summarize("[101]")
+         path = self.rewrite_frequency_bundle([self.record(0, saved_id=0)])
+         with self.assertRaisesRegex(ValueError, "selected IDs do not match dataset extra_info.index"):
+             load_frequencies(path, 2, 4, 1, 2)
+@@ -227,7 +244,7 @@ class NativeFrequencyTests(unittest.TestCase):
+     def test_rebuild_rechecks_checkpoint_index_even_when_selected_ids_match(self):
+         self.write_dataset([1, 0, 2, 3])
+         self.checkpoint([self.record(1)])
+-        self.summarize("[1]")
++        self.summarize("[0]")
+         path = self.rewrite_frequency_bundle([self.record(0, saved_id=0)])
+         with self.assertRaisesRegex(ValueError, "id differs from extra_info.index"):
+             load_frequencies(path, 2, 4, 1, 2)
+@@ -235,11 +252,19 @@ class NativeFrequencyTests(unittest.TestCase):
+     def test_rebuild_selection_mapping_preserves_id_order(self):
+         self.write_dataset([101, 7, 55, 900])
+         self.checkpoint([self.record(0), self.record(2)])
+-        self.summarize("[2,0]")
+-        path = self.rewrite_frequency_bundle(selection="[0,2]")
++        self.summarize("[55,101]")
++        path = self.rewrite_frequency_bundle(selection="[101,55]")
+         with self.assertRaisesRegex(ValueError, "values in selection order"):
+             load_frequencies(path, 2, 4, 1, 2)
+ 
++    def test_rebuild_rejects_old_positional_selection_with_correct_checkpoint_indices(self):
++        self.write_dataset([101, 7, 55, 900])
++        self.checkpoint([self.record(0), self.record(2)])
++        self.summarize("[55,101]")
++        path = self.rewrite_frequency_bundle(selection="[2,0]")
++        with self.assertRaisesRegex(ValueError, "selected IDs"):
++            load_frequencies(path, 2, 4, 1, 2)
++
+     def test_duplicate_committed_id_is_rejected(self):
+         record = self.record(0)
+         with self.assertRaisesRegex(ValueError, "Duplicate"):
+diff --git a/tests/test_native_generation.py b/tests/test_native_generation.py
+index a260898..98a267f 100644
+--- a/tests/test_native_generation.py
++++ b/tests/test_native_generation.py
+@@ -217,8 +217,18 @@ class IncrementalTests(unittest.TestCase):
+         rows = [row(index) for index in range(10)]
+         selected = generation.select_pending(rows, "[1,3,4,5,8]", {4, 7})
+         self.assertEqual([item["id"] for item in selected], [1, 3, 5, 8])
+-        self.assertEqual(generation.parse_selection("1:10:2", 10), [1, 3, 5, 7, 9])
+-        self.assertEqual(generation.parse_selection("null", 10), list(range(10)))
++        self.assertEqual(generation.parse_selection("1:10:2", range(10)), [1, 3, 5, 7, 9])
++        self.assertEqual(generation.parse_selection("null", range(10)), list(range(10)))
++
++    def test_sparse_id_selection_ignores_missing_ids_before_checkpoint_subtraction(self):
++        rows = [row(sample_id) for sample_id in (10, 3, 42)]
++        self.assertEqual(generation.select_pending(rows, "[2,0]", set()), [])
++        pending = generation.select_pending(rows, "[42,999,10]", {42})
++        self.assertEqual([item["id"] for item in pending], [10])
++        pending = generation.select_pending(rows, "2:11:2", set())
++        self.assertEqual([item["id"] for item in pending], [10])
++        pending = generation.select_pending(rows, "::-1", {10})
++        self.assertEqual([item["id"] for item in pending], [42, 3])
+ 
+     def test_hash_mismatch_does_not_repair_incomplete_checkpoint(self):
+         path = self.root / "results.jsonl"
+diff --git a/util/README_incremental_generation.md b/util/README_incremental_generation.md
+index b9c6bad..62e0993 100644
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -67,7 +67,7 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+ 
+ 模型绝对路径不是权重内容 hash，不能证明路径下的权重内容保持不变。服务要求 API key 时设置 `VLLM_API_KEY`；默认请求头使用 `token-abc123`。
+ 
+-每条请求固定 `n=1, stream=false`。Python CLI 的 `--request-concurrency` 默认 `1`，保存并 `fsync` 当前题后才请求下一题，保持严格串行。`02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 传入默认值 `1024`。历史小规模实测采用并发 `32` 和本例 16 NPU、TP2/DP8 配置，证据范围限于当时配置；数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。当前默认并发 `1024` 的吞吐收益需按实际部署测量。可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/02_collect_experts.sh"` 恢复严格串行。客户端复用 HTTP session，按 selection 指定的行位置顺序发起请求，维持有界窗口，每提交一题后补位；并发大于 1 时，单个写入者按完成顺序先校验并保存原始响应 artifact，再追加结果 JSONL、`flush + fsync`，最后推进进度。结果行序可以不同于选择顺序，原始 ID 不变。
++每条请求固定 `n=1, stream=false`。Python CLI 的 `--request-concurrency` 默认 `1`，保存并 `fsync` 当前题后才请求下一题，保持严格串行。`02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 传入默认值 `1024`。历史小规模实测采用并发 `32` 和本例 16 NPU、TP2/DP8 配置，证据范围限于当时配置；数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。当前默认并发 `1024` 的吞吐收益需按实际部署测量。可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/02_collect_experts.sh"` 恢复严格串行。客户端复用 HTTP session，按 selection 得到的实际 ID 顺序发起请求，维持有界窗口，每提交一题后补位；并发大于 1 时，单个写入者按完成顺序先校验并保存原始响应 artifact，再追加结果 JSONL、`flush + fsync`，最后推进进度。结果行序可以不同于选择顺序，原始 ID 不变。
+ 
+ 请求、路由校验或保存失败时停止补位，取消并等待全部自有在途任务，保留已提交记录；未提交样例续跑重做。此次并发调整不改变采样参数或长度限制。固定 seed 不保证不同并发和批处理下回答逐字相同，路由 shape 与文件检查也不证明底层 token/专家行对齐。裁剪模型仅做答案测试时，省略 `--capture-routed-experts`、`--routes-dir` 及路由维度参数即可；`04` 显式传入默认并发 `1024`。
+ 
+@@ -75,16 +75,24 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+ 
+ 服务就绪后默认显示 `Generating` 进度条，展示百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。总数等于此次选择并排除 checkpoint 已完成 ID 后的 `pending` 数量，从 0 开始；只有回答、可选路由和 JSONL 保存成功后才推进，异常退出会关闭进度条并保留实际完成数。此显示同时用于采集和普通答案生成，无需额外参数，不表示模型加载或逐 token 生成的进度。
+ 
+-`--dataset` 可重复，全部输入按参数顺序拼接。结果顶层 `id` 严格复用每行的 `extra_info.index`，输入原有顶层 `id` 不控制结果身份；不按行位置重新编号，不修改 `gsm8k.py` 或 Parquet，也不为切换 ID 来源而改写历史结果。`--selection` 仍按拼接后的 Python 行位置选择，然后取这些行的 index ID。
++`--dataset` 可重复，全部输入按参数顺序拼接。结果顶层 `id` 严格复用每行的 `extra_info.index`，输入原有顶层 `id` 不控制结果身份；不按行位置重新编号，不修改 `gsm8k.py` 或 Parquet，也不为切换 ID 来源而改写历史结果。`--selection` 按实际 `extra_info.index` ID 选择。多文件拼接只决定默认全选时的输入顺序，不重新分配或平移 ID。
+ 
+-| `--selection` | 本次选中位置 |
++| `--selection` | 本次选中的实际 ID |
+ | --- | --- |
+-| `null`、`None`、空字符串或省略 | 全量 |
+-| `'1:10:2'` | 1、3、5、7、9 |
+-| `'[0,3,10]'` | 按顺序选择行位置 0、3、10；保存 ID 为这些行的 `extra_info.index` |
+-| `'::-1'` | 按原始位置倒序 |
++| `null`、`None`、空字符串或省略 | 全量，保留输入顺序 |
++| `'1:10:2'` | ID 为 1、3、5、7、9 中实际存在的样例，按 ID 升序 |
++| `'[0,3,10]'` | 按列表顺序精确匹配 ID 0、3、10，缺失 ID 忽略 |
++| `'42'` | 仅匹配 ID42；不存在时为空 |
++| `'::-1'` | 按实际 ID 降序 |
++| `'-1'` | 字面 ID -1，不表示最后一行；当前非负 index 数据中选不到样例 |
+ 
+-负索引遵循 Python 规则；列表重复位置报错。生成前检查选择前整份输入的 index：缺失、bool、负数、非整数或重复值均拒绝，即使冲突行不在 selection 中。GSM8K train/test 各自从 0 编号，合并两 split 会冲突，须分开运行。选择只改变生成范围，不改变完整数据集指纹。配套完整 GSM8K 检查、统计和裁剪阶段一次使用一个原始 Parquet；生成器支持多文件不表示下游工具也接受多文件。
++`--selection` 按 `extra_info.index` 的实际 ID 匹配，不按输入行位置选择。`null`、`None` 或省略表示全选，保留输入顺序；列表和单个整数精确匹配实际 ID，不存在的 ID 忽略，列表按给定顺序处理且重复 ID 报错。切片 `start:stop[:step]` 按 ID 数值范围选择，stop 不包含，步长以 start 为锚点，结果按 step 方向排序；step 不能为 0。省略边界时，正向默认从 0 到 `maxID+1`，反向默认从 `maxID` 到 -1。负数是字面 ID 或数值边界，不表示从末尾取位置；`::-1` 按 ID 降序。
++
++例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。
++
++选择为空或所选 ID 均已完成时不启动 vLLM；完整性检查允许 0 个选中样例。频次统计仍拒绝空集合，因此空选择不能用于裁剪。
++
++生成前检查选择前整份输入的 index：缺失、bool、负数、非整数或重复值均拒绝，即使冲突行不在 selection 中。GSM8K train/test 各自从 0 编号，合并两 split 会冲突，须分开运行。选择只改变生成范围，不改变完整数据集指纹。配套完整 GSM8K 检查、统计和裁剪阶段一次使用一个原始 Parquet；生成器支持多文件不表示下游工具也接受多文件。
+ 
+ ## 3 数据集 SHA256 与结果格式
+ 
+@@ -169,7 +177,7 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-先按 Python 行位置选择，转换为对应的 `extra_info.index` ID，再去除已提交 ID 集合中的完成记录。例如输入 index 为 `[10,3,42]`，selection 为 `[2,0]`，对应 ID `[42,10]`；checkpoint 已有 ID42 时，仅生成 ID10。标准单 split 的 index 等于行位置：旧结果有 ID `{4,7}`、选择位置 `[1,3,4,5,8]` 时，依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。并发按完成顺序保存，文件行序不影响续跑选择，也不一定是 ID 升序。
++先按实际 `extra_info.index` ID 选择，再去除已提交 ID 集合中的完成记录。例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。标准 GSM8K 中，旧结果有 ID `{4,7}`、选择 `[1,3,4,5,8]` 时，依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。并发按完成顺序保存，文件行序不影响续跑选择，也不一定是 ID 升序。
+ 
+ 继续前检查已有与导入文件的全部记录，要求顶层 `id` 等于记录内的 `extra_info.index`，且属于当前完整数据集的 index 集合；不一致的旧结果拒绝续跑，不迁移或自动重编号。标准单 split 的既有 checkpoint 在 ID 和其余校验全部通过后仍可续跑。还要求合法且一致的 `dataset_sha256`，与当前输入指纹相同；`_generation` 记录输入摘要、模型路径和相同采样参数，包含明确一致的 thinking 模式。缺少模式元数据或模式不同的旧结果拒绝续跑，不能补填字段绕过。采集模式还要求后端、采集开关、模型别名、routing dimensions 匹配，并逐条核验 artifact。旧 TXT 流程无请求级 route 的 checkpoint 不能用于原生采集续跑，应在新目录重新采集。
+ 
+@@ -195,7 +203,7 @@ python3 "$UTIL_DIR/merge_topk_logs.py" \
+   --selection null --output "$RUN_DIR/native_frequencies"
+ ```
+ 
+-`merge_topk_logs.py` 保留旧文件名，当前只统计已提交样例引用的原生响应，不读取 rank TXT。输出目录必须不存在，产出 `expert_frequencies.json` 和最终 `frequency_manifest.json`。`--selection` 仍选行位置，频次清单的 `selected_ids` 保存这些行的 index ID；每个选中样例 ID 只计一次。分别统计 prefill/decode/total，专家以 total 降序、原始专家 ID 升序作为同频规则。重建命令见 [工具说明](README_zh.md)。
++`merge_topk_logs.py` 保留旧文件名，当前只统计已提交样例引用的原生响应，不读取 rank TXT。输出目录必须不存在，产出 `expert_frequencies.json` 和最终 `frequency_manifest.json`。`--selection` 按实际 index ID 选择，频次清单的 `selected_ids` 保存选中的 ID，顺序来自 selection；每个选中样例 ID 只计一次。空选择报错，不能据此生成用于裁剪的频次。分别统计 prefill/decode/total，专家以 total 降序、原始专家 ID 升序作为同频规则。重建命令见 [工具说明](README_zh.md)。
+ 
+ ## 7 离线答案评测
+ 
+diff --git a/util/README_zh.md b/util/README_zh.md
+index 9d12a51..a57d8d0 100644
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -79,7 +79,7 @@ python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-`--dataset` 是选择前的完整 Parquet，一次检查一个文件；`--results` 只接受 JSONL。`--selection` 默认全部，也支持 Python 切片、位置列表和负索引。选择前先检查完整数据集的 `extra_info.index` 存在、为非负整数且不重复（bool 不算整数）；再将选中行位置转换成 index ID。检查所有已提交记录的数据指纹与当前原始文件相同、顶层 `id` 等于其 `extra_info.index` 且属于数据集 index 集合、ID 不重复、每条恰好一个非空回答，并要求选中的 index ID 均有结果。ID 可以大于数据行数，不能以 `id < 行数` 判断归属。允许文件包含选择之外的完整结果，会单独报告数量。
++`--dataset` 是选择前的完整 Parquet，一次检查一个文件；`--results` 只接受 JSONL。`--selection` 默认全部，也支持实际 ID、ID 列表和按 ID 数值范围的切片，与生成器使用相同规则。选择前先检查完整数据集的 `extra_info.index` 存在、为非负整数且不重复（bool 不算整数）；选择直接匹配这些 index ID。检查所有已提交记录的数据指纹与当前原始文件相同、顶层 `id` 等于其 `extra_info.index` 且属于数据集 index 集合、ID 不重复、每条恰好一个非空回答，并要求选中的 index ID 均有结果。ID 可以大于数据行数，不能以 `id < 行数` 判断归属。允许文件包含选择之外的完整结果，会单独报告数量；允许 0 个选中样例，不要求为空选择启动服务。
+ 
+ `--require-routes` 核验全部已提交记录的 artifact，不限此次 selection：绝对路径、压缩字节 hash、wrapper ID/数据指纹、响应与回答一致、NPY shape/dtype/ID 范围/learned 层唯一性等。路由维度默认 43/256/6/3。末尾残缺行可被读取器告警忽略，工具不修复文件。通过检查不等于正确率或可训练性验证。
+ 
+@@ -124,7 +124,7 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+ | `--model` | 必填 | 自启服务使用的模型路径，同时记录绝对路径用于续跑核验 |
+ | `--served-model-name` | `pruning-model` | 请求使用的服务模型别名 |
+ | `--output` | 必填 | 增量 JSONL，已有文件经模式和身份校验后续跑 |
+-| `--selection` | `null` | 原始位置切片或列表 |
++| `--selection` | `null` | 实际 index ID、ID 列表或按 ID 数值范围的切片 |
+ | `--resume-path` | 可选 | 导入既有结果及其绝对 artifact 引用 |
+ | `--request-concurrency` | `1`；`02`、`04` 默认值 `1024` | 最大在途 HTTP 请求数；大于 1 时按完成顺序逐题提交，`REQUEST_CONCURRENCY=1` 恢复脚本严格串行 |
+ | `--capture-routed-experts` | 默认关闭 | 保存原生路由，严格检查采集续跑 |
+@@ -152,7 +152,7 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+ 
+ 采集与普通答案生成默认关闭 thinking，`02`、`04` 均显式传入 `--disable-thinking`，HTTP 请求携带 `chat_template_kwargs: {"enable_thinking": false}`。仍通过 chat 接口提交 `messages`，只关闭模型专门的 thinking 模式。Python 的 `--enable-thinking` 可显式开启，与 `--disable-thinking` 互斥。实际模式写入日志和 `_generation.sampling.chat_template_kwargs`，采集和测试应统一模式。
+ 
+-每题固定 `n=1, stream=false`。请求按 selection 指定的行位置顺序发起，最多保留 `--request-concurrency` 个请求或待提交响应；每保存一题再补充一个请求，HTTP session 与连接池在整次生成中复用。并发大于 1 时，由单个写入者按完成顺序先保存并验证路由，再追加 JSONL、`flush + fsync`，之后更新进度。默认并发为 1 时，保存当前题后才请求下一题。`--max-num-seqs` 是引擎调度上限，不能代替客户端请求并发。
++每题固定 `n=1, stream=false`。请求按 selection 得到的实际 ID 顺序发起，最多保留 `--request-concurrency` 个请求或待提交响应；每保存一题再补充一个请求，HTTP session 与连接池在整次生成中复用。并发大于 1 时，由单个写入者按完成顺序先保存并验证路由，再追加 JSONL、`flush + fsync`，之后更新进度。默认并发为 1 时，保存当前题后才请求下一题。`--max-num-seqs` 是引擎调度上限，不能代替客户端请求并发。
+ 
+ 请求、路由校验或持久化失败时停止补位，取消并等待所有自有在途任务；已成功提交的结果保留，未提交题目可在续跑中重做。并发设置不改变采样参数、输出或总长度上限。设置 seed 不保证不同批处理、并发、后端、拓扑和版本的逐位一致性，也不能据此证明底层专家行与 token 对齐。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`；`04` 通过 `--request-concurrency "$REQUEST_CONCURRENCY"` 显式传入默认并发 `1024`，与 `MAX_NUM_SEQS=48` 的引擎序列上限、DP8 的服务端推理组数含义不同。
+ 
+@@ -160,9 +160,11 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+ 
+ ### ID、指纹与恢复
+ 
+-结果顶层 `id` 严格复用 `gsm8k.py` 生成的 `extra_info.index`，不按行位置重新编号；输入原有顶层 `id` 不控制身份，不修改 `gsm8k.py` 或 Parquet，也不为切换 ID 来源而改写历史结果。`--selection` 始终按全部输入依参数顺序拼接后的 Python 行位置选择，再取对应 index ID。生成前检查整份输入（选择前）的 index 必须存在、为非负整数且唯一；拒绝 bool、负数、非整数及重复值。GSM8K train/test 各自从 0 编号，合并输入会冲突，须分开运行。`dataset_sha256` 覆盖选择前全部文件；单文件等于原始字节 SHA256，多文件是有序 hash/size 清单的规范 JSON 摘要。选择改变不改变指纹，重写 Parquet 可能改变指纹。
++结果顶层 `id` 严格复用 `gsm8k.py` 生成的 `extra_info.index`，不按行位置重新编号；输入原有顶层 `id` 不控制身份，不修改 `gsm8k.py` 或 Parquet，也不为切换 ID 来源而改写历史结果。`--selection` 按 `extra_info.index` 的实际 ID 匹配，不按输入行位置选择。`null`、`None` 或省略表示全选，保留输入顺序；列表和单个整数精确匹配实际 ID，不存在的 ID 忽略，列表按给定顺序处理且重复 ID 报错。切片 `start:stop[:step]` 按 ID 数值范围选择，stop 不包含，步长以 start 为锚点，结果按 step 方向排序；step 不能为 0。省略边界时，正向默认从 0 到 `maxID+1`，反向默认从 `maxID` 到 -1。负数是字面 ID 或数值边界，不表示从末尾取位置；`::-1` 按 ID 降序。多文件拼接只决定默认全选的输入顺序，不重新分配 ID。生成前检查整份输入（选择前）的 index 必须存在、为非负整数且唯一；拒绝 bool、负数、非整数及重复值。GSM8K train/test 各自从 0 编号，合并输入会冲突，须分开运行。`dataset_sha256` 覆盖选择前全部文件；单文件等于原始字节 SHA256，多文件是有序 hash/size 清单的规范 JSON 摘要。选择改变不改变指纹，重写 Parquet 可能改变指纹。
+ 
+-再次执行同一命令跳过完成 ID；也可加 `--resume-path /path/old.jsonl`。先选择行位置并转换为 index ID，再按已提交 ID 集合排除完成记录，与 JSONL 行序无关。例如输入 index 为 `[10,3,42]`、selection 为 `[2,0]`，对应 ID `[42,10]`，若 checkpoint 已有 ID42，则只生成 ID10。标准单 split 的 index 等于行位置：旧结果含 ID `{4,7}`、选择位置 `[1,3,4,5,8]` 时，依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。请求按 selection 顺序发起；并发按完成顺序保存，index ID 不变。
++再次执行同一命令跳过完成 ID；也可加 `--resume-path /path/old.jsonl`。例如输入 index 为 `[10,3,42]`：`[2,0]` 选不到任何样例，`[42,999,10]` 依次选中 ID `[42,10]`，`2:11:2` 仅选中 ID10。若 checkpoint 已有 ID42，选择 `[42,999,10]` 后只生成 ID10；先按 ID 选择，再排除已提交 ID，与 JSONL 行序无关。标准 GSM8K 中，旧结果含 ID `{4,7}`、选择 `[1,3,4,5,8]` 时，依次请求 ID `[1,3,5,8]`，导入的 ID7 仍保留。请求按 selection 得到的实际 ID 顺序发起；并发按完成顺序保存，index ID 不变。
++
++选择为空或所选 ID 均已完成时不启动 vLLM；完整性检查允许 0 个选中样例。频次统计仍拒绝空集合，因此空选择不能用于裁剪。
+ 
+ 续跑检查全部现有/导入记录的文件指纹、ID、回答，以及 `_generation` 中的输入摘要、模型路径和采样参数（包括明确一致的 thinking 模式）。结果顶层 `id` 与记录内 `extra_info.index` 不一致，或 ID 不属于当前数据集 index 集合时拒绝续跑，不迁移或自动重编号。标准单 split 的旧 checkpoint 在 ID、SHA256、模型、采样和明确 thinking 模式等检查全部通过后仍可使用。缺少模式元数据或模式不一致的旧结果，在修改原文件和启动服务前拒绝；普通答案生成也遵循此规则。原生采集进一步要求后端 `vllm-http`、采集开关、服务模型别名与 routing dimensions 一致，且每条 artifact 可验证。旧无 route 的 TXT checkpoint 不能继续原生采集，不要补填元数据绕过，应使用新目录重采。
+ 
+@@ -219,7 +221,7 @@ python3 "$UTIL_DIR/merge_topk_logs.py" \
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-`--results`、`--dataset`、`--output` 必填。数据是选择前完整的单文件 Parquet，结果只接受已提交 JSONL。`--selection` 默认全量，仍使用同生成器的 Python 行位置规则，再将选中行映射为 index ID；每个选中 index ID 都必须完成。输出目录必须不存在，重复统计使用新目录。
++`--results`、`--dataset`、`--output` 必填。数据是选择前完整的单文件 Parquet，结果只接受已提交 JSONL。`--selection` 默认全量，使用同生成器的实际 index ID 匹配及数值切片规则；每个选中 ID 都必须完成。空选择报错，不能据此统计频次或裁剪。输出目录必须不存在，重复统计使用新目录。
+ 
+ 统计前停止继续生成，期间再次核验输入与 JSONL 字节 hash 未变化。每个选中 ID 计一次，要求同模型路径和采样参数，逐条核验 artifact；选择外结果不计入本次频次。目录内没有被已提交 JSONL 引用的 gzip 不参与统计，warmup 和失败请求不因扫描混入。
+ 
+@@ -231,7 +233,7 @@ python3 "$UTIL_DIR/merge_topk_logs.py" \
+ | `frequency_ranking_original_expert_ids` | total 降序、同频原始 ID 升序 |
+ | `coverage_by_top_n` | Top8/16/32 路由观测覆盖率，不是准确率或能力比例 |
+ 
+-每层 prefill 总观测数为 `sum(P)×6`，decode 为 `sum(G-1)×6`。hash 层同样统计并标记，后续不剪。输出的 `selected_ids` 是选中行的 `extra_info.index` ID，顺序来自 selection；同时保存样例数、P/G 总量、数据/结果 hash、模型与采样声明、逐条 artifact 引用/hash。
++每层 prefill 总观测数为 `sum(P)×6`，decode 为 `sum(G-1)×6`。hash 层同样统计并标记，后续不剪。输出的 `selected_ids` 是本次按 `extra_info.index` 匹配到的实际 ID，顺序来自 selection；同时保存样例数、P/G 总量、数据/结果 hash、模型与采样声明、逐条 artifact 引用/hash。
+ 
+ `expert_frequencies.json` 使用 `native-routed-expert-frequencies-v1` schema；最终发布 `frequency_manifest.json`，schema 为 `native-routed-expert-frequency-manifest-v1`，保存频次 hash 和来源。重建会回放原始响应核对频次，不能仅改 JSON 数字当作可信采集。
+ 
+diff --git a/util/check_pruning_artifacts.py b/util/check_pruning_artifacts.py
+index b85d641..9eee783 100644
+--- a/util/check_pruning_artifacts.py
++++ b/util/check_pruning_artifacts.py
+@@ -93,7 +93,7 @@ def check_generation(args):
+     selection = args.selection
+     if selection is None or selection.strip() in ("null", "None"):
+         selection = None
+-    selected_ids = [rows[position]["id"] for position in parse_selection(selection, total_rows)]
++    selected_ids = parse_selection(selection, [row["id"] for row in rows])
+     records = read_results(results_path)
+     # read_results also rejects duplicate/invalid IDs and anything other than
+     # exactly one nonempty string response per completed record.
+@@ -201,7 +201,7 @@ def main():
+     generation = commands.add_parser("generation", help="Check selected-ID completion and full-dataset SHA256")
+     generation.add_argument("--dataset", required=True, help="Complete original Parquet, before selection")
+     generation.add_argument("--results", required=True, help="Incremental .jsonl result file")
+-    generation.add_argument("--selection", default=None, help="Python slice or index list; null/default selects all rows")
++    generation.add_argument("--selection", default=None, help="extra_info.index IDs or numeric ID slice; null/default selects all")
+     generation.add_argument("--require-routes", action="store_true", help="Validate every committed record's native HTTP route artifact")
+     generation.add_argument("--layers", type=int, default=43)
+     generation.add_argument("--experts", type=int, default=256)
+diff --git a/util/main_generation_server.py b/util/main_generation_server.py
+index 669b31b..64adc48 100644
+--- a/util/main_generation_server.py
++++ b/util/main_generation_server.py
+@@ -335,8 +335,8 @@ def dataset_fingerprint(files):
+ def assign_sample_ids(rows):
+     """Reuse GSM8K extra_info.index, validating the full input before selection.
+ 
+-    Selection still uses Python row positions, while checkpoint identity uses
+-    the preprocessing index. Missing, invalid, or duplicate indices fail closed.
++    Selection and checkpoint identity both use the preprocessing index.
++    Missing, invalid, or duplicate indices fail closed.
+     The source parquet files and passed-in rows are never modified.
+     """
+     assigned, positions_by_id = [], {}
+@@ -386,18 +386,25 @@ def _sample_id(value):
+     return value
+ 
+ 
+-def parse_selection(value, total):
+-    """Python positional indexing, applied BEFORE removing completed ids.
++def parse_selection(value, available_ids):
++    """Select actual preprocessing IDs before removing completed IDs.
+ 
+-    Examples: None, ':', '2:10:2', '::-1', '[1,3,4,5,8]', or [1, 3].
+-    Negative indices and slice bounds follow Python. Repeated positions fail.
++    Lists preserve the requested order and ignore IDs absent from the dataset.
++    Slices describe numeric ID ranges, not row positions; their stop is
++    exclusive and negative bounds are literal values, never offsets from the
++    end. Null selects all IDs in input order. Work is bounded by dataset size,
++    including for sparse IDs and very large slice bounds.
+     """
++    available_ids = [_sample_id(sample_id) for sample_id in available_ids]
++    available = set(available_ids)
++    if len(available) != len(available_ids):
++        raise ValueError("Dataset contains duplicate sample IDs")
+     if value is None:
+-        return list(range(total))
++        return available_ids
+     if isinstance(value, str):
+         text = value.strip()
+         if text in ("", "null", "None"):
+-            return list(range(total))
++            return available_ids
+         if text.startswith("[") and text.endswith("]") and ":" in text:
+             text = text[1:-1]
+         if ":" in text:
+@@ -405,26 +412,35 @@ def parse_selection(value, total):
+             if len(parts) not in (2, 3):
+                 raise ValueError("selection slice must be start:stop[:step]")
+             bounds = [None if not part.strip() else int(part.strip()) for part in parts]
+-            return list(range(total))[slice(*bounds)]
++            start, stop = bounds[:2]
++            step = bounds[2] if len(bounds) == 3 and bounds[2] is not None else 1
++            if step == 0:
++                raise ValueError("selection slice step cannot be zero")
++            maximum = max(available_ids, default=-1)
++            if step > 0:
++                start = 0 if start is None else start
++                stop = maximum + 1 if stop is None else stop
++                return sorted(sample_id for sample_id in available_ids
++                              if start <= sample_id < stop and (sample_id - start) % step == 0)
++            start = maximum if start is None else start
++            stop = -1 if stop is None else stop
++            return sorted((sample_id for sample_id in available_ids
++                           if stop < sample_id <= start and (start - sample_id) % -step == 0),
++                          reverse=True)
+         try:
+             value = ast.literal_eval(text)
+         except (SyntaxError, ValueError) as exc:
+-            raise ValueError("selection must be a Python slice or an integer index list") from exc
++            raise ValueError("selection must be an ID slice or an integer ID list") from exc
+     if isinstance(value, int) and not isinstance(value, bool):
+         value = [value]
+     if not isinstance(value, (list, tuple)):
+-        raise ValueError("selection must be a slice string or an integer index list")
+-    positions = []
+-    for index in value:
+-        if isinstance(index, bool) or not isinstance(index, int):
+-            raise ValueError(f"Invalid selection index: {index!r}")
+-        position = index + total if index < 0 else index
+-        if not 0 <= position < total:
+-            raise IndexError(f"selection index {index} outside dataset of {total} rows")
+-        positions.append(position)
+-    if len(set(positions)) != len(positions):
+-        raise ValueError("selection contains duplicate positions")
+-    return positions
++        raise ValueError("selection must be an ID slice string or an integer ID list")
++    for sample_id in value:
++        if isinstance(sample_id, bool) or not isinstance(sample_id, int):
++            raise ValueError(f"Invalid selection ID: {sample_id!r}")
++    if len(set(value)) != len(value):
++        raise ValueError("selection contains duplicate IDs")
++    return [sample_id for sample_id in value if sample_id in available]
+ 
+ 
+ def validate_result(record):
+@@ -639,7 +655,9 @@ def validate_resume(records, by_id, model_path, sampling_params, prompt_key="pro
+ 
+ 
+ def select_pending(rows, selection, completed_ids):
+-    return [rows[index] for index in parse_selection(selection, len(rows)) if rows[index]["id"] not in completed_ids]
++    by_id = {row["id"]: row for row in rows}
++    return [by_id[sample_id] for sample_id in parse_selection(selection, [row["id"] for row in rows])
++            if sample_id not in completed_ids]
+ 
+ 
+ def response_text(response):
+@@ -941,7 +959,7 @@ def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path,
+                        *, dataset_sha256, records_validator=None):
+     """Validate first, import prior results, then select pending original rows."""
+     by_id = validate_dataset(rows, prompt_key)
+-    parse_selection(selection, len(rows))
++    parse_selection(selection, by_id)
+     _unique_results(resume_records)
+     validate_resume(checkpoint.records, by_id, model_path, sampling_params, prompt_key, dataset_sha256=dataset_sha256)
+     validate_resume(resume_records, by_id, model_path, sampling_params, prompt_key, dataset_sha256=dataset_sha256)
+@@ -971,8 +989,8 @@ def run_generation(args):
+     if dataset_fingerprint(files) != dataset_sha256:
+         raise ValueError("Dataset files changed while being loaded; refusing to generate")
+     selection = args.selection
+-    parse_selection(selection, len(rows))
+     by_id = validate_dataset(rows, args.prompt_key)
++    parse_selection(selection, by_id)
+     resume_path = args.resume_path
+     output_path = Path(args.output).expanduser().resolve()
+     sampling_params = normalize_sampling_params({
+@@ -1031,7 +1049,7 @@ def run_generation(args):
+             sampling_params, args.prompt_key, dataset_sha256=dataset_sha256,
+             records_validator=validate_records,
+         )
+-        selected = parse_selection(selection, len(rows))
++        selected = parse_selection(selection, by_id)
+         print(f"dataset={len(rows)}, selected={len(selected)}, already_done={len(selected) - len(pending)}, pending={len(pending)}")
+         if not pending:
+             print(f"Nothing to generate. Results: {output_path}", flush=True)
+@@ -1082,7 +1100,7 @@ def build_parser():
+     parser.add_argument("--request-concurrency", type=int, default=1,
+                         help="Maximum in-flight HTTP samples; >1 commits results in completion order")
+     parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+-    parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
++    parser.add_argument("--selection", default="null", help="extra_info.index ID list or numeric ID slice; absent IDs are ignored, null selects all")
+     parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+     parser.add_argument("--capture-routed-experts", action="store_true")
+     parser.add_argument("--routes-dir", help="Immutable native HTTP response archive")
+diff --git a/util/merge_topk_logs.py b/util/merge_topk_logs.py
+index e7df5a2..e14c24d 100644
+--- a/util/merge_topk_logs.py
++++ b/util/merge_topk_logs.py
+@@ -157,8 +157,7 @@ def summarize_checkpoint(results, dataset, output, selection=None, *, layers=43,
+             "Checkpoint contains sample IDs outside the complete dataset")
+     if selection is None or (isinstance(selection, str) and selection.strip() in ("null", "None")):
+         selection = None
+-    selected = [dataset_records[position]["id"]
+-                for position in parse_selection(selection, dataset_rows)]
++    selected = parse_selection(selection, dataset_by_id)
+     require(bool(selected), "An empty selection cannot produce pruning frequencies")
+     by_id = {record["id"]: record for record in records}
+     missing = [sample_id for sample_id in selected if sample_id not in by_id]
+@@ -195,7 +194,7 @@ def summarize_checkpoint(results, dataset, output, selection=None, *, layers=43,
+         "routed_prefill_rows": summary["routed_prefill_rows"],
+         "routed_decode_rows": summary["routed_decode_rows"],
+         "sources": sources,
+-        "deduplication": "Dataset extra_info.index values must be unique. Selection uses row positions; only the corresponding selected committed IDs are counted once. Unreferenced response files are ignored.",
++        "deduplication": "Dataset extra_info.index values must be unique. Selection matches those IDs directly; absent IDs are ignored and only selected committed IDs are counted once. Unreferenced response files are ignored.",
+         "warmup_policy": "Only request response artifacts referenced by committed JSONL contribute; engine startup, warmup and rank TXT files are not scanned.",
+     }
+     output.mkdir(parents=True, exist_ok=False)
+@@ -211,7 +210,7 @@ def main():
+     parser.add_argument("--results", required=True, help="Committed native-capture JSONL")
+     parser.add_argument("--dataset", required=True, help="Complete original Parquet before selection")
+     parser.add_argument("--output", required=True, help="New frequency directory; must not exist")
+-    parser.add_argument("--selection", default=None, help="Python slice/index list; null selects all")
++    parser.add_argument("--selection", default=None, help="extra_info.index IDs or numeric ID slice; null selects all")
+     parser.add_argument("--layers", type=int, default=43)
+     parser.add_argument("--experts", type=int, default=256)
+     parser.add_argument("--experts-per-token", type=int, default=6)
+diff --git a/util/rebuild_model.py b/util/rebuild_model.py
+index 402fa76..3cfac9c 100644
+--- a/util/rebuild_model.py
++++ b/util/rebuild_model.py
+@@ -103,8 +103,7 @@ def load_frequencies(path, layers, experts, hash_layers, experts_per_token, mode
+     require(file_hash(results_path) == data.get("results_sha256"), "Frequency checkpoint SHA256 no longer matches")
+     dataset_rows = assign_sample_ids(to_jsonable(pd.read_parquet(dataset_path).to_dict(orient="records")))
+     dataset_by_id = {row["id"]: row for row in dataset_rows}
+-    expected_ids = [dataset_rows[position]["id"]
+-                    for position in parse_selection(data.get("selection"), len(dataset_rows))]
++    expected_ids = parse_selection(data.get("selection"), dataset_by_id)
+     require(ids == expected_ids,
+             "Frequency selected IDs do not match dataset extra_info.index values in selection order")
+     committed = read_results(results_path)

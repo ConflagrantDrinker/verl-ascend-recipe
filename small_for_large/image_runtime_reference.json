@@ -1,0 +1,52 @@
+{
+  "schema": "model-pruning-image-runtime-reference-v1",
+  "host": "80.5.25.130",
+  "image": "quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm",
+  "image_id": "sha256:0759207ef203f7235f30de7d98b4a43a69322ff1c47008527069da8a9b6d4f15",
+  "repo_digest": "quay.io/ascend/verl@sha256:07b2ea8e19dbcd246678fe0363631193d943caace277c89cdac35e4521774be5",
+  "packages": {
+    "vllm": {
+      "version": "0.30.0+empty",
+      "source_root": "/vllm",
+      "git_head": "ced6857afa0ea7b2e3f0846a62e1394e90f15607"
+    },
+    "vllm-ascend": {
+      "version": "0.30.0.post3.dev16+g7ca06f1da",
+      "source_root": "/vllm-ascend",
+      "git_head": "7ca06f1da8f95e3870e9b6d26e6218c000894e66"
+    },
+    "verl": {
+      "version": "0.10.0",
+      "source_root": "/verl",
+      "git_head": "05d6f0be60126be5237e008369abd837b676bdc2"
+    }
+  },
+  "tool_upstream_commit": "769b3e600203af5257caad7b7cdb4588b75e4e2e",
+  "local_service_version_check": {
+    "packages": ["vllm", "vllm-ascend"],
+    "required_base_version": "0.30.0",
+    "local_post_dev_suffixes_allowed": true,
+    "git_head_checked_at_runtime": false,
+    "external_server_version_checked_by_client": false
+  },
+  "native_capture": {
+    "endpoint": "/v1/chat/completions",
+    "enable_flag": "--enable-return-routed-experts",
+    "response_field": "choices[0].routed_experts",
+    "encoding": "base64 NPY",
+    "shape": ["prompt_tokens + completion_tokens - 1", "layers", "experts_per_token"],
+    "builtin_ascend_capture_patch": "vllm_ascend/patch/worker/patch_routed_experts_capture.py",
+    "prefix_caching": "Enabled by this workflow; not mandatory for v0.30 capture",
+    "known_uncovered_layouts": [
+      "MC2/SP padding within individual TP shards",
+      "ALLGATHER layouts retaining per-DP SP padding and requiring dp_metadata.local_sizes"
+    ],
+    "npu_token_row_alignment_verified": false
+  },
+  "inspection_scope": "Read-only CPU containers without NPU device mappings: installed distribution metadata and source git HEAD. Git HEAD alone does not prove an unmodified worktree. No inference or full pruning run was executed.",
+  "source_references": [
+    "https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py",
+    "https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py",
+    "https://github.com/vllm-project/vllm-ascend/pull/23661"
+  ]
+}

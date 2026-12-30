@@ -1,0 +1,45 @@
+{
+  "target": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/util",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/util/.backups/index_dataset_sha_20261224T025034Z_1798080634947333650",
+  "original_sha256": {
+    "README_incremental_generation.md": "285981d667ee026360dfcb3647db877db57a90528a47a74eef90a4c5cc6f511a",
+    "gsm8k.py": "d2d015daf4974674049fccc8afd78d4a5961b571d04f273ba0c31114a60bfc06",
+    "main_eval.py": "e92a8d98574c70abd20efa97f23d859ef0f63e733cace94de09a596ebe11c03d",
+    "main_generation_server.py": "c6a9af8e6c826bf5ad86144fa763019607312c177b6c01c932c7321ea5b0c8f1",
+    "patches/incremental_generation_v0.10.0.patch": "0ebee68c57b5abda2a4fa2c7cecf170b7c469e5baded3c25849feaec598e33cd",
+    "patches/main_eval_v0.10.0.patch": "c12d65418b355f18e8019e5e19fbd6ca1571f11d55bb3964b6c73e6910ac4044",
+    "patches/main_generation_server_v0.10.0.patch": "03ce333b33d2ca2d45c24184b9e5a3e6bc19437ff3ee478c910e8ee2f763b80f",
+    "test_incremental_eval.py": "b87198db5ed69bb221cbb6919ac9e48b293c02538696193e646a01887f46dd34",
+    "test_incremental_generation.py": "7979187453a975e17e35649dd23948ab387c31fe3575476a698319e79b12fd09",
+    "upstream_v0.10.0/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "upstream_v0.10.0/main_eval.py": "f437f3e57e6d801ef832989ddb20218e283b82b0c7e76042373c84fd1c7c490d",
+    "upstream_v0.10.0/main_generation_server.py": "8c4cfe2462207e860f5fd7822ca613c0c49ba5add42732baaf2752948f2ae6bb",
+    "artifact_manifest.json": "0e7166c8be80714090894b78ecb9213a5896688e0b72b7a4659d1c64a6844264",
+    "verification.log": "2067799e490d868da128839b0d2dfcde0673f8a8b05014e765343bda9cb4df53",
+    "verification_summary.json": "e741e3090dc7f6040da8ccf3646c8a9de0e915f36cc09f3aae409b8412119762",
+    "patches/gsm8k_v0.10.0.patch": "d8a03ef2a3a0be5f582fadddbfae56b5394903d46ae98f81ee89950017b61f73",
+    "deployment_record.json": "b6103bb894f833b358098738d4899cbe4f9ed55ee50c7998b1058fdad989848a"
+  },
+  "deployed_files": [
+    "README_incremental_generation.md",
+    "gsm8k.py",
+    "main_eval.py",
+    "main_generation_server.py",
+    "patches/incremental_generation_v0.10.0.patch",
+    "patches/main_eval_v0.10.0.patch",
+    "patches/main_generation_server_v0.10.0.patch",
+    "test_incremental_eval.py",
+    "test_incremental_generation.py",
+    "upstream_v0.10.0/gsm8k.py",
+    "upstream_v0.10.0/main_eval.py",
+    "upstream_v0.10.0/main_generation_server.py",
+    "artifact_manifest.json",
+    "verification.log",
+    "verification_summary.json"
+  ],
+  "removed_obsolete_files": [
+    "patches/gsm8k_v0.10.0.patch"
+  ],
+  "hash_verification": "passed",
+  "real_model_inference_tested": false
+}

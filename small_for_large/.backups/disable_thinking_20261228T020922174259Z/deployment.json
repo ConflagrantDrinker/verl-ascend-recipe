@@ -1,0 +1,80 @@
+{
+  "action": "default_disable_thinking",
+  "files": [
+    {
+      "path": "util/main_generation_server.py",
+      "old_sha256": "da61c00b0ef0673bc4948cfbe80390cb3d5511fd6a7b8733303353b01d8f7511",
+      "sha256": "2e0962e0e0bb3a284ba547cf3359b371dea41aabd958a70622a62852046d9ef7"
+    },
+    {
+      "path": "util/merge_topk_logs.py",
+      "old_sha256": "d40bffaa069cfe6f7e7db7293bd522ea393def4fdc84d3516be9cd29ec0283fa",
+      "sha256": "5588e753cb4615efc2a3a47e14c0c8b924bce51b7b21bbc57a887345fafe0918"
+    },
+    {
+      "path": "script/02_collect_experts.sh",
+      "old_sha256": "ae0c2d9bbbd4592486d01e467d28d3ca9c843e73ef5a38406cc33f1d01237699",
+      "sha256": "da5fae00b5bc5266d9aa0bdf891da0b35087f2cbb5be847ac78fa250a1362770"
+    },
+    {
+      "path": "script/04_test_pruned.sh",
+      "old_sha256": "d61f3649fb0464a1e6ade1ac5113f77cdf1182c15e850b590f2139f0235cc88c",
+      "sha256": "ad0949c1d3bf1de0cd853defa2cef1a57b27d4406c65b2136a77ff9b934536d8"
+    },
+    {
+      "path": "README_zh.md",
+      "old_sha256": "6454d9b414cec19538692215ed3b8138de3769f21edbf16d631861c406424044",
+      "sha256": "f21e3a090ea41619e94da6c6e626d8454d358f689be123c235c92a97913ef6fa"
+    },
+    {
+      "path": "script/README_scripts_zh.md",
+      "old_sha256": "64c2db1af56e086c7fa76b39106e51ae98bf108667a717b856a9f603d695f971",
+      "sha256": "6cdfa182a1f29d38aab4d3c377011d4b57729c49c0f8c56a63eee182e127627d"
+    },
+    {
+      "path": "util/README_incremental_generation.md",
+      "old_sha256": "17cdc19e12eaec21a8a12db75663d175f98bf1107b17b58562bff8071db5158f",
+      "sha256": "0218da7891e037abeac1d05db79b0c6b08cf5aa0d1e023a0168f3ba74922502c"
+    },
+    {
+      "path": "util/README_zh.md",
+      "old_sha256": "64800c9334668f47ba814831bfdef9a26514fa20a1ab38af8e1f7069974d64f1",
+      "sha256": "9f65af02f010a51647398d8e33f7aed5af886b8da7350b7a82aa46996233a712"
+    },
+    {
+      "path": "patches/README_zh.md",
+      "old_sha256": "54db2588c133c6e399d8b2e16c68ad632b8b2349131368293dd04f87c1b9e492",
+      "sha256": "9239b509290487ff50274fbda32c99bf6bfbf351481b837db30c9adccd543c19"
+    },
+    {
+      "path": "patches/main_generation_server_v0.10.0.patch",
+      "old_sha256": "74cb61902367eac8ab9e61aefb37536d29bf6cff07f24f28de1448229be15c67",
+      "sha256": "eb30b5c2370ddc0ec31438b1c03e9c5f616fb5c3867696ede133ac44fa81c7ed"
+    },
+    {
+      "path": "patches/incremental_generation_v0.10.0.patch",
+      "old_sha256": "900e1b5e4c5be36f4af854aff274ca7cba9e2d33b991ab92311d20471d8e70b5",
+      "sha256": "39d3a2200db9398bb2fd64e899a7975985ca32b16ab9854333c950d9b634f055"
+    },
+    {
+      "path": "tests/test_thinking_mode.py",
+      "old_sha256": null,
+      "sha256": "e914475cf1d2143efc40643cba61251bef3f75d7acbc0298d1f3db069fd81ec5"
+    },
+    {
+      "path": "patches/disable_thinking_default.patch",
+      "old_sha256": null,
+      "sha256": "77b6b6ab50ed8508de2a12a0b006bae8e1ded7a2ffb64a40ddb55091e8cbe540"
+    }
+  ],
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/disable_thinking_20261228T020922174259Z",
+  "npu_inference_started": false,
+  "models_or_results_modified": false,
+  "cpu_checks": {
+    "generation_tests": 47,
+    "thinking_tests": 5,
+    "native_frequency_tests": 16,
+    "all_passed": true,
+    "patches_apply_and_reproduce_files": true
+  }
+}

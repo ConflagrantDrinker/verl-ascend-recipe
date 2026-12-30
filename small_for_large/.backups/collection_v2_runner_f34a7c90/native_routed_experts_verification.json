@@ -1,0 +1,104 @@
+{
+  "schema": "native-routed-experts-delivery-verification-v4",
+  "verified_at_utc": "2026-12-24T23:31:41.641664+00:00",
+  "unit_tests": {
+    "passed": 75
+  },
+  "top_n_default": 16,
+  "rebuilder": "util/rebuild_model.py",
+  "default_and_override_checks": "passed for both Python CLIs and shell stages 03/04",
+  "rebuild_mapping_self_test": "passed",
+  "python_compile": "passed",
+  "bash_syntax": "passed",
+  "bash_document_snippets": 28,
+  "script_document_nonblank_lines_matched": 196,
+  "top16_rename_patch_roundtrip": "passed",
+  "four_historical_project_patches_replay": "passed",
+  "official_tool_and_prior_project_patches": "unchanged",
+  "preserved_preexisting_change": "script/02_collect_experts.sh already omitted unset TOPK_SAVE_PATH; not rewritten remotely",
+  "retired_files": [
+    "util/rebuild_top8.py"
+  ],
+  "scope": "CPU logic, HTTP fixtures, owned service CPU stubs, CLI/shell defaults, syntax and patch byte roundtrips only",
+  "not_executed": [
+    "NPU inference",
+    "routed-expert token/row alignment validation",
+    "full model pruning",
+    "GSM8K accuracy evaluation",
+    "container dependency upgrades"
+  ],
+  "image_runtime_reference": "image_runtime_reference.json",
+  "gsm8k_upstream_sha256": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/top16_rebuild_model_c4f2a901",
+  "files": {
+    "README_zh.md": "c92fb48a6eb223bc50d660db51796e51c3a8b22731315ac30274c10bdb94378a",
+    "image_runtime_reference.json": "2296b448d3a008cca99b47771171ed1740f49011bc81472187773b8fd7ff26e9",
+    "patches/README_zh.md": "e3e385f88f2de94abbc39f3b9e652101fc8beca0cd3381e282d5e687852e51fe",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/generation_service_startup.patch": "cd7e577c72bee275637594814e097558e66dc6fcd0a29ddd51b83c7d4518c740",
+    "patches/image030_runtime_alignment.patch": "b9a14f6b8ddcd2635fb203b082a89bfcb24c3c7c307d8ecbec0f27b091874e16",
+    "patches/incremental_generation_v0.10.0.patch": "cf3a13e7b07841007e4750f733d2c19dc62a0a09725feac67de2157ab417c3f1",
+    "patches/main_eval_v0.10.0.patch": "e7cdaecea3f87dcedc9be1272589adb87d61e98778bf09435ab228272784efe6",
+    "patches/main_generation_server_v0.10.0.patch": "9297e6ba3c6e45a24960280ad3332c5a58f9bc33546195010bab305ecc402ad4",
+    "patches/native_routed_experts_migration.patch": "ee8bf30403512c01f9cbb4957fbf7b2ca280f7290448541fdf9f208361326a37",
+    "patches/prepare_gsm8k_custom_source.patch": "1bd26ae4332bd66d88a0ef4b6abf7f417a6998a825281d98805852b29c14f1dd",
+    "patches/prepare_gsm8k_overwrite.patch": "84a48146b05db362a0ef4b77961ae6ec87e8987611fbc1e9fcffe59dd42ae4dd",
+    "patches/top16_rebuild_model.patch": "d7227802eba36f03a47f220ce94255fc2e4e2899443c6025df7354b55788c9d0",
+    "script/00_config.sh": "34dec88a79506ce1d61a8b68581554885c78ec5d80feb31c6538c448170ecbfc",
+    "script/01_prepare_gsm8k.sh": "2474b5e6813cd316f54e14be58329eb02a879d01c8797d2db266055cfa03d71c",
+    "script/02_collect_experts.sh": "ad74720536bd1ad82001d67492858943772f030ecc3a01419f956ca23ce1447d",
+    "script/03_prune_model.sh": "74626dd23e22831e12e8e26ce1e1956e1552c137e7744724a25295584b4cd37d",
+    "script/04_test_pruned.sh": "f659afdc2ae6002e2a07bc0caa065b549e8f18d79ba49f1937efc66e0a1b538c",
+    "script/README_scripts_zh.md": "76a126169494355caf3d886244d308ef6b338e79c8713e57aec51e408eb4486c",
+    "tests/test_generation_service.py": "74b3da722425fe90e1ffb8a269aed6a6d2237341c5322284d1839c4907e65673",
+    "tests/test_incremental_eval.py": "31dc8481cb7ad1ea1c5856290057b1d003dd48ed66097fff44b1116a15719f9e",
+    "tests/test_native_frequency.py": "e139cc7085ca376165bd4dd83aa9f13d951cfd91ff9aab8a1cb6ca92bc14413c",
+    "tests/test_native_generation.py": "31faf30ad571ffcf2bd178a89e8c4ae52c3650469491fb922d2158321189f9d8",
+    "util/README_incremental_generation.md": "7f185d3483d0786c6309009a249b46a8ce5015146897803eeadf2c94ecc7cbfb",
+    "util/README_zh.md": "75c29a248dfc0d326aae594124ee564f2d05c93aa3da7c8682376f4f58c64308",
+    "util/check_pruning_artifacts.py": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "320cd6f4c2155aae0e8637b7c9354af06a8c461a1abdf151759486e483c4ab3e",
+    "util/main_generation_server.py": "bb7638d1210ddf3c39610ba792a0bae74133a43471b98c4ccf9e5b29c5d72fac",
+    "util/merge_topk_logs.py": "d40bffaa069cfe6f7e7db7293bd522ea393def4fdc84d3516be9cd29ec0283fa",
+    "util/rebuild_model.py": "97bfcde2b3a1fe845d22ff6141ef6beb6c7bb1ddcc3957d131f7d7616ec57a1b",
+    "patches/full_test_default.patch": "fdb20e63a8d98f95624af41608a8bc43d63a29932c131041d7c873317620ae1d"
+  },
+  "full_test_default_update": {
+    "verified_at_utc": "2026-12-24T23:36:38.312372+00:00",
+    "default": "null (entire test.parquet)",
+    "shell_command_argument_checks": [
+      {
+        "input": null,
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": "",
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": ":8",
+        "effective_selection": ":8",
+        "selected_rows_for_standard_gsm8k": 8
+      },
+      {
+        "input": "[0,3,10]",
+        "effective_selection": "[0,3,10]",
+        "selected_rows_for_standard_gsm8k": 3
+      }
+    ],
+    "bash_syntax": "passed",
+    "bash_document_snippets_checked": 15,
+    "script_document_nonblank_lines_matched": 196,
+    "patch_roundtrip": "passed",
+    "scope": "Shell default/override propagation, dataset selection parser, documentation and patch checks only",
+    "previous_75_unit_tests": "Not rerun; Python utilities and test sources are unchanged",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/full_test_default_5d6e8a21"
+  }
+}

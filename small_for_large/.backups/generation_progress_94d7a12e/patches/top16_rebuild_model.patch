@@ -1,0 +1,1228 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -1,6 +1,6 @@
+ # 单机 GSM8K 原生路由专家采集与模型裁剪
+ 
+-开发大模型训练组件时，可先裁剪小模型，降低训练程序功能验证所需的资源。本文以 **DeepSeek-V4 Flash BF16 → Top32** 为例：在 GSM8K train 上单次推理，使用 vLLM 的 `--enable-return-routed-experts` 返回激活的逻辑专家 ID，统计每层频次，保留 Top n 专家，再测试裁剪模型。
++开发大模型训练组件时，可先裁剪小模型，降低训练程序功能验证所需的资源。本文以 **DeepSeek-V4 Flash BF16 → Top16** 为例：在 GSM8K train 上单次推理，使用 vLLM 的 `--enable-return-routed-experts` 返回激活的逻辑专家 ID，统计每层频次，保留 Top n 专家，再测试裁剪模型。
+ 
+ Top n 表示每个学习型 MoE 层保留 n 个专家。此处源模型为 43 层、每层 256 个路由专家、每 token 选择 6 个专家；第 0–2 层的 hash 专家全部保留，第 3–42 层各保留 n 个，`6 <= n <= 256`。默认单机 16 个逻辑 NPU，TP2 / DP8 / EP16 / PP1。频次描述本次数据与采样下的路由行为，不能证明裁剪模型保留原模型能力。
+ 
+@@ -62,7 +62,7 @@
+ ```bash
+ export PROJECT_ROOT=/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large
+ export SOURCE_MODEL=/mnt/share/m00955517/models/DeepSeek-V4-Flash-BF16
+-export RUN_DIR=/mnt/share/m00955517/outputs/model-pruning/gsm8k-native-top32-run01
++export RUN_DIR=/mnt/share/m00955517/outputs/model-pruning/gsm8k-native-top16-run01
+ ```
+ 
+ `SOURCE_MODEL`、`RUN_DIR` 必须非空，没有默认值。首次采集使用新的 `RUN_DIR`。`00_config.sh` 仅保留 `PROJECT_ROOT`、`UTIL_DIR`、`SOURCE_MODEL`、`RUN_DIR`、`DATA_DIR`；其余参数在各阶段脚本设置，可通过同名环境变量覆盖。
+@@ -74,7 +74,7 @@
+ | `03` | `TOP_N`、`OUTPUT_MODEL`、`FREQUENCY_DIR`，与采集一致的结果路径和选择 |
+ | `04` | 与裁剪一致的目标路径，`SMOKE_SELECTION`、`SMOKE_RESULTS`、`TEST_EVAL_PREFIX`，独立的服务与采样参数 |
+ 
+-`TOP_N=32`、`OUTPUT_MODEL=$RUN_DIR/model-top${TOP_N}` 的默认值仅在 `03`、`04` 设置。子脚本不会把变量传回父 Shell；改用 Top16 等目标时，向两个阶段传相同值，或在外层 `export TOP_N=16`、`export OUTPUT_MODEL=...`。
++`TOP_N=16`、`OUTPUT_MODEL=$RUN_DIR/model-top${TOP_N}` 的默认值仅在 `03`、`04` 设置。子脚本不会把变量传回父 Shell；改用 Top32 等目标时，向两个阶段传相同值，或在外层 `export TOP_N=32`、`export OUTPUT_MODEL=...`。
+ 
+ ### 1.3 数据集下载与处理
+ 
+@@ -190,7 +190,7 @@
+ ## 3. 频次统计与专家裁剪
+ 
+ ```bash
+-TOP_N=32 bash "$PROJECT_ROOT/script/03_prune_model.sh"
++TOP_N=16 bash "$PROJECT_ROOT/script/03_prune_model.sh"
+ ```
+ 
+ 脚本先验证所选样例全部完成，再调用保留旧文件名的 `merge_topk_logs.py`。该工具现在**只统计 checkpoint 引用的原生响应**，不再读取 rank TXT：
+@@ -210,7 +210,7 @@
+ 
+ 返回数组要求 `(P+G-1, 43, 6)`，其中 P 为 prompt token 数，G 为 completion token 数；前 P 行为 prefill，后 G−1 行为 decode，最后采样 token 尚未 forward，没有对应路由行。**默认按 total（prefill + decode）选专家**，不把补齐缓冲区、物理专家编号或 warmup 当作有效观测。逻辑专家 0 是合法值；学习型层每 token 的 Top6 必须互异，不能把全零无效缓冲区直接计数。hash 层允许重复且不裁剪。
+ 
+-`rebuild_top8.py` 虽保留原文件名，也支持 Top16、Top32 等。它读取频次文件与配套 manifest，并在写权重前重新验证来源、回放原始响应统计，与频次逐项比较。按总频次降序选每层 Top n；频次相同按原专家 ID 升序决定。保留专家按原 ID 升序重新编号，同时用相同映射处理专家 `w1/w2/w3`、`gate.weight` 和 `gate.bias`。前三个 hash 层、MTP 及其他未裁剪权重保留；复制 tokenizer/chat template，重写配置、索引并输出 `pruning_manifest.json`。
++`rebuild_model.py` 通过 `--top-k` 支持 Top n，默认保留 16 个专家。它读取频次文件与配套 manifest，并在写权重前重新验证来源、回放原始响应统计，与频次逐项比较。按总频次降序选每层 Top n；频次相同按原专家 ID 升序决定。保留专家按原 ID 升序重新编号，同时用相同映射处理专家 `w1/w2/w3`、`gate.weight` 和 `gate.bias`。前三个 hash 层、MTP 及其他未裁剪权重保留；复制 tokenizer/chat template，重写配置、索引并输出 `pruning_manifest.json`。
+ 
+ 若任一学习型层实际观测到的不同专家数少于 Top n，裁剪会拒绝执行；应扩大采集范围。MTP 权重虽保留，但未校准其路由，当前产物面向普通解码，未验证 MTP speculative decoding。
+ 
+@@ -220,7 +220,7 @@
+ 
+ ```bash
+ # 默认只用完整 test 数据的前 8 题做冒烟测试。
+-TOP_N=32 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
++TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+ `04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。生成器逐题增量保存，返回前清理自身服务，脚本随后评分。保留完整 test 的 SHA256 和原始行 ID，不创建 8 题的临时数据集。
+@@ -230,7 +230,7 @@
+ 8 题测试不代表完整 GSM8K 准确率。完整 test 评测使用新的输出文件：
+ 
+ ```bash
+-TOP_N=32 \
++TOP_N=16 \
+ SMOKE_SELECTION=null \
+ SMOKE_RESULTS="$RUN_DIR/test_responses.jsonl" \
+ TEST_EVAL_PREFIX="$RUN_DIR/test_eval" \
+@@ -239,7 +239,7 @@
+ 
+ 完成后汇总实际运行结果：源/输出模型路径、Top n 与各层专家数量、数据 SHA256、所选和完成样例数、采样与并行配置、prefill/decode/total 计数、原模型 train 准确率、裁剪模型测试范围及准确率、输出权重大小与验证范围。train 采集准确率和 test 准确率不属于同一评测集合，不能直接作为裁剪前后能力对比。
+ 
+-主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top32/`、`smoke_responses.jsonl` 和 `smoke_eval.*`；服务、生成、评分与裁剪日志分别保留。
++主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top16/`、`smoke_responses.jsonl` 和 `smoke_eval.*`；服务、生成、评分与裁剪日志分别保留。
+ 
+ ## 5. 一步执行与文件说明
+ 
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -44,7 +44,7 @@
+   → results.jsonl + 每个样例的原始响应 .json.gz
+   → util/merge_topk_logs.py
+   → expert_frequencies.json + frequency_manifest.json
+-  → util/rebuild_top8.py
++  → util/rebuild_model.py
+   → 裁剪后的权重与 pruning_manifest.json
+ ```
+ 
+@@ -58,13 +58,19 @@
+ 
+ Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`。直接从官方 verl 固定提交复现两个 Python 工具时，使用已更新的官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+ `image030_runtime_alignment.patch` 的基线是服务启动回迁完成后的项目快照，记录本次双库 0.30 发行版本检查、README 与工具说明、环境参考记录、测试，以及官方基线补丁的更新。它不修改或升级镜像中的 vLLM、vLLM-Ascend，也不回移后续 SP 路由恢复实现。当前项目已包含修改，无需再次应用；用于其他工作副本时先核对基线并执行 `git apply --check`。
+ 
+ 上述三份项目迁移补丁均保留各自历史基线；只有 `main_generation_server_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 持续更新到当前工具。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
++
++## Top16 默认值与重建器重命名补丁
++
++`top16_rebuild_model.patch` 以镜像 0.30 对齐完成后的项目快照为基线，将 `03`、`04` 的 `TOP_N` 默认值以及重建器和模型检查器的 `--top-k` 默认值统一为 16，把 `util/rebuild_top8.py` 重命名为 `util/rebuild_model.py`，同步脚本、测试和文档引用。它还记录本次修改前采集脚本已经删除 `unset TOPK_SAVE_PATH` 的现状；部署时保留该既有改动，不重写采集脚本。重命名不会改变专家选择和权重重建算法；仍可显式指定其他 Top n。
++
++此补丁属于项目文件变更，不是 vLLM 或 vLLM-Ascend 底层补丁。当前文件已经包含修改，无需重复应用；在其他副本中使用时先核对基线并执行 `git apply --check`。
+ 
+ ## 保留的数据集准备补丁
+ 
+--- a/script/02_collect_experts.sh
++++ b/script/02_collect_experts.sh
+@@ -3,7 +3,6 @@
+ source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+ 
+ # Native HTTP routes replace the old patched forward-pass text logger.
+-unset TOPK_SAVE_PATH
+ export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"
+ export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"
+ export RESUME_PATH="${RESUME_PATH:-null}"
+--- a/script/03_prune_model.sh
++++ b/script/03_prune_model.sh
+@@ -3,7 +3,7 @@
+ source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+ 
+ # Match the pruning target in stage 04 when overriding these defaults.
+-export TOP_N="${TOP_N:-32}"
++export TOP_N="${TOP_N:-16}"
+ export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"
+ export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"
+ export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"
+@@ -20,8 +20,8 @@
+   --dataset "$DATA_DIR/train.parquet" --selection "$COLLECTION_SELECTION" \
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ 
+-TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_top8.py" --self-test
+-TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_top8.py" \
++TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" --self-test
++TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" \
+   --model "$SOURCE_MODEL" \
+   --frequencies "$frequency_dir/expert_frequencies.json" \
+   --output "$OUTPUT_MODEL" \
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -4,7 +4,7 @@
+ unset TOPK_SAVE_PATH
+ 
+ # Match the target produced by stage 03.
+-export TOP_N="${TOP_N:-32}"
++export TOP_N="${TOP_N:-16}"
+ export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"
+ export SMOKE_SELECTION="${SMOKE_SELECTION:-:8}"
+ export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}"
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -13,7 +13,7 @@
+ | 03 | frequencies_时间戳/expert_frequencies.json、frequency_manifest.json、裁剪模型及 pruning_manifest.json |
+ | 04 | 默认完整 test 中前 8 题的 smoke_responses.jsonl、smoke_eval.* |
+ 
+-02/04 调用 main_generation_server.py，由 Python 在校验数据集和 checkpoint 后启动并管理 vLLM 服务；没有待生成样例时不启动服务。02 传入 --capture-routed-experts，使 Python 启动命令加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02/04 均取消继承的 TOPK_SAVE_PATH，03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
++02/04 调用 main_generation_server.py，由 Python 在校验数据集和 checkpoint 后启动并管理 vLLM 服务；没有待生成样例时不启动服务。02 传入 --capture-routed-experts，使 Python 启动命令加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02 不修改 TOPK_SAVE_PATH，04 取消继承的 TOPK_SAVE_PATH；03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
+ 
+ 02 默认 VLLM_PORT=8000，04 默认 8001；服务只监听 127.0.0.1。Python 要求端口空闲，为本次服务创建专属进程组；正常完成、异常退出和 INT/TERM 均清理本次进程组。SERVER_START_TIMEOUT 默认 1800 秒。显式传入 --server-url 才连接外部服务，Python 不管理该外部服务；02/04 的默认流程不传该参数。
+ 
+@@ -88,73 +88,72 @@
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+ | 3 | <code>source &quot;$(dirname -- &quot;${BASH_SOURCE[0]}&quot;)/00_config.sh&quot;</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+ | 5 | <code># Native HTTP routes replace the old patched forward-pass text logger.</code> | 注释：通过 HTTP 原生返回路由，替代原先在前向中打补丁写文本的方式。 |
+-| 6 | <code>unset TOPK_SAVE_PATH</code> | 取消旧文本日志开关，避免已有旧 hook 写盘；本次仅采集原生响应。 |
+-| 7 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
+-| 8 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
+-| 9 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
+-| 10 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
+-| 12 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
+-| 13 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+-| 14 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+-| 15 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
+-| 16 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
+-| 17 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
+-| 18 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+-| 19 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+-| 20 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 21 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 22 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 23 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 24 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 25 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 26 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
+-| 27 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 28 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 29 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 30 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 32 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 33 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 34 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
+-| 35 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 37 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
+-| 38 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
+-| 39 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 40 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
+-| 41 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 42 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+-| 43 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 44 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
+-| 45 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+-| 46 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 47 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+-| 48 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+-| 49 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+-| 50 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+-| 51 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
+-| 52 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+-| 53 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
+-| 54 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 55 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
+-| 56 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
+-| 57 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
+-| 58 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
+-| 59 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
+-| 60 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
+-| 61 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
+-| 62 | <code>)</code> | 结束参数数组。 |
+-| 63 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
+-| 64 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
+-| 65 | <code>fi</code> | 结束条件分支。 |
+-| 66 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
+-| 67 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 69 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
+-| 70 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
+-| 71 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
+-| 72 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 73 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 74 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 75 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 76 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 6 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
++| 7 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
++| 8 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
++| 9 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
++| 11 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
++| 12 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
++| 13 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
++| 14 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
++| 15 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
++| 16 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
++| 17 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
++| 18 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
++| 19 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
++| 20 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
++| 21 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 22 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 23 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 24 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 25 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
++| 26 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 27 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 28 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 29 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 31 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 32 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 33 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
++| 34 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 36 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
++| 37 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
++| 38 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 39 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
++| 40 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 41 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 42 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 43 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
++| 44 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 45 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 46 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 47 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 48 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 49 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 50 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
++| 51 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 52 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
++| 53 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 54 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
++| 55 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
++| 56 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
++| 57 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
++| 58 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
++| 59 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
++| 60 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
++| 61 | <code>)</code> | 结束参数数组。 |
++| 62 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
++| 63 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
++| 64 | <code>fi</code> | 结束条件分支。 |
++| 65 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
++| 66 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 68 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
++| 69 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
++| 70 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
++| 71 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 72 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 73 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 74 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 75 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ 
+ ## 03_prune_model.sh
+ 
+@@ -166,7 +165,7 @@
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+ | 3 | <code>source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+ | 5 | <code># Match the pruning target in stage 04 when overriding these defaults.</code> | 注释：若覆盖下面的裁剪目标，04 测试阶段也须传入相同目标。 |
+-| 6 | <code>export TOP_N="${TOP_N:-32}"</code> | 设置学习型 MoE 层保留的专家数，默认 32；前三层 hash 专家全部保留；非空外层值优先。 |
++| 6 | <code>export TOP_N="${TOP_N:-16}"</code> | 设置学习型 MoE 层保留的专家数，默认 16；前三层 hash 专家全部保留；非空外层值优先。 |
+ | 7 | <code>export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+ | 8 | <code>export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"</code> | 指定 02 已保存的结果 JSONL，必须与实际采集结果一致；本阶段只读取它，不生成或续跑回答。 |
+ | 9 | <code>export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
+@@ -180,8 +179,8 @@
+ | 19 | <code>  --results "$COLLECTION_RESULTS" --output "$frequency_dir" \</code> | 只统计该结果文件引用的已提交路由，将频次数组和带输入哈希的清单写入新的频次目录；不扫描孤立响应文件。 |
+ | 20 | <code>  --dataset "$DATA_DIR/train.parquet" --selection "$COLLECTION_SELECTION" \</code> | 使用完整数据集校验 SHA256，并只对本次选择的原始 ID 统计；结果中已导入但本次未选中的 ID 不计入频次。 |
+ | 21 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 要求路由对应本例的 43 层、256 原始专家和 top-6 结构；前三层按 hash 层处理，后续层检查 top-k 专家不重复。 |
+-| 23 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_top8.py" --self-test</code> | 仅当前 Python 禁用设备后端自动加载，运行重建器 CPU 自检。 |
+-| 24 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_top8.py" \</code> | 仅当前 Python 禁用设备后端自动加载，启动按频次重建权重，不运行 NPU 推理。 |
++| 23 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" --self-test</code> | 仅当前 Python 禁用设备后端自动加载，运行重建器 CPU 自检。 |
++| 24 | <code>TORCH_DEVICE_BACKEND_AUTOLOAD=0 python3 "$UTIL_DIR/rebuild_model.py" \</code> | 仅当前 Python 禁用设备后端自动加载，启动按频次重建权重，不运行 NPU 推理。 |
+ | 25 | <code>  --model "$SOURCE_MODEL" \</code> | 指定参与采集的完整 BF16 源模型，从其中读取并重写选中专家的权重、gate 和 bias；不下载模型。 |
+ | 26 | <code>  --frequencies "$frequency_dir/expert_frequencies.json" \</code> | 读取原生路由汇总的 expert_frequencies.json，使用逐层 total 频次选专家。 |
+ | 27 | <code>  --output "$OUTPUT_MODEL" \</code> | 指定本次输出；频次目录及模型目录要求使用新位置，避免覆盖既有产物。 |
+@@ -203,7 +202,7 @@
+ | 3 | <code>source &quot;$(dirname -- &quot;${BASH_SOURCE[0]}&quot;)/00_config.sh&quot;</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+ | 4 | <code>unset TOPK_SAVE_PATH</code> | 取消继承的旧文本日志开关；本阶段也不请求原生路由，仅测试回答。 |
+ | 6 | <code># Match the target produced by stage 03.</code> | 注释：下面的模型路径和 Top n 应与 03 实际产物相同。 |
+-| 7 | <code>export TOP_N=&quot;${TOP_N:-32}&quot;</code> | 设置学习型 MoE 层保留的专家数，默认 32；前三层 hash 专家全部保留；非空外层值优先。 |
++| 7 | <code>export TOP_N=&quot;${TOP_N:-16}&quot;</code> | 设置学习型 MoE 层保留的专家数，默认 16；前三层 hash 专家全部保留；非空外层值优先。 |
+ | 8 | <code>export OUTPUT_MODEL=&quot;${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}&quot;</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+ | 9 | <code>export SMOKE_SELECTION=&quot;${SMOKE_SELECTION:-:8}&quot;</code> | 设置完整 test 文件的索引选择，默认 :8；null 表示完整 1319 题；非空外层值优先。 |
+ | 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_responses.jsonl；非空外层值优先。 |
+--- a/tests/test_native_frequency.py
++++ b/tests/test_native_frequency.py
+@@ -18,7 +18,7 @@
+     to_jsonable,
+ )
+ from merge_topk_logs import count_routes, summarize_checkpoint, summarize_records
+-from rebuild_top8 import choose_experts, file_hash, load_frequencies
++from rebuild_model import choose_experts, file_hash, load_frequencies
+ 
+ 
+ class NativeFrequencyTests(unittest.TestCase):
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -10,7 +10,7 @@
+ | `main_generation_server.py` | 完整 Parquet、模型、自启服务配置或显式外部服务、可选 checkpoint | 逐题结果 JSONL、原始 HTTP 响应 gzip |
+ | `main_eval.py` | 已完成回答 JSONL/Parquet | 逐题评分与汇总 |
+ | `merge_topk_logs.py` | 完整 Parquet、已提交 JSONL 及其 artifact | 每层 prefill/decode/total 频次及来源清单 |
+-| `rebuild_top8.py` | BF16 原模型、原生频次与来源产物 | 每层保留 Top n 的模型及裁剪清单 |
++| `rebuild_model.py` | BF16 原模型、原生频次与来源产物 | 每层保留 Top n 的模型及裁剪清单 |
+ 
+ ## 运行前提与公共变量
+ 
+@@ -86,10 +86,10 @@
+ 
+ ```bash
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+-  --model "$RUN_DIR/model-top32" --top-k 32
+-```
+-
+-要求 `pruning_manifest.json` 的 `status=complete`，配置 `num_experts_per_layer=[256,256,256]+[32]*40`，权重索引非空，引用分片全部存在且不越出模型目录。`--top-k` 默认 32，范围 6 至 256。
++  --model "$RUN_DIR/model-top16" --top-k 16
++```
++
++要求 `pruning_manifest.json` 的 `status=complete`，配置 `num_experts_per_layer=[256,256,256]+[16]*40`，权重索引非空，引用分片全部存在且不越出模型目录。`--top-k` 默认 16，范围 6 至 256。
+ 
+ 此检查不读取每个 tensor 做数值验证，也不检查完整生成能力、精度或训练更新。
+ 
+@@ -220,19 +220,19 @@
+ 
+ `expert_frequencies.json` 使用 `native-routed-expert-frequencies-v1` schema；最终发布 `frequency_manifest.json`，schema 为 `native-routed-expert-frequency-manifest-v1`，保存频次 hash 和来源。重建会回放原始响应核对频次，不能仅改 JSON 数字当作可信采集。
+ 
+-## 5 rebuild_top8.py
+-
+-文件名保留历史 Top8，通过 `--top-k` 支持 Top n，以下示例 Top32：
+-
+-```bash
+-python3 "$UTIL_DIR/rebuild_top8.py" \
++## 5 rebuild_model.py
++
++通过 `--top-k` 支持 Top n，默认保留 16 个专家，以下示例 Top16：
++
++```bash
++python3 "$UTIL_DIR/rebuild_model.py" \
+   --model "$SOURCE_MODEL" \
+   --frequencies "$RUN_DIR/native_frequencies/expert_frequencies.json" \
+-  --output "$RUN_DIR/model-top32" \
+-  --top-k 32 --workers 8 --layers 43 --experts 256 --hash-layers 3
++  --output "$RUN_DIR/model-top16" \
++  --top-k 16 --workers 8 --layers 43 --experts 256 --hash-layers 3
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+-  --model "$RUN_DIR/model-top32" --top-k 32
++  --model "$RUN_DIR/model-top16" --top-k 16
+ ```
+ 
+ | 参数 | 默认或要求 | 含义 |
+@@ -240,7 +240,7 @@
+ | `--model` | 建议显式设置 | 源 BF16 模型，绝对路径须匹配采集声明 |
+ | `--frequencies` | 裁剪必填 | 原生频次 JSON，同目录须有最终 manifest，不接受 TXT |
+ | `--output` | 裁剪必填 | 不存在或为空，不能位于源模型目录内 |
+-| `--top-k` | 默认 8 | learned 层保留数，至少为每 token 专家数 |
++| `--top-k` | 默认 16 | learned 层保留数，至少为每 token 专家数 |
+ | `--workers` | 默认 8 | 保留的兼容参数，原生频次已汇总，不再分 rank 计数 |
+ | `--layers / --experts / --hash-layers` | `43 / 256 / 3` | 须与模型及频次一致 |
+ | `--self-test` | 默认关闭 | 仅小规模规划自检，不加载真实模型 |
+--- a/util/check_pruning_artifacts.py
++++ b/util/check_pruning_artifacts.py
+@@ -198,7 +198,7 @@
+ 
+     model = commands.add_parser("model", help="Check the 43-layer pruned-model layout and indexed shard presence")
+     model.add_argument("--model", required=True)
+-    model.add_argument("--top-k", type=int, default=32)
++    model.add_argument("--top-k", type=int, default=16)
+     model.set_defaults(check=check_model)
+ 
+     args = parser.parse_args()
+--- /dev/null
++++ b/util/rebuild_model.py
+@@ -0,0 +1,404 @@
++#!/usr/bin/env python3
++"""Rebuild a DeepSeek-V4 checkpoint from validated native routed-expert frequencies."""
++
++import argparse
++import collections
++import datetime
++import gc
++import hashlib
++import json
++import re
++import shutil
++from pathlib import Path
++
++
++EXPERT_RE = re.compile(
++    r"(?P<prefix>.*layers\.(?P<layer>\d+)\.ffn\.experts\.)"
++    r"(?P<expert>\d+)(?P<suffix>\.(?:w1|w2|w3)\.weight)\Z"
++)
++MTP_EXPERT_RE = re.compile(r"mtp\.\d+\.ffn\.experts\.\d+\.(?:w1|w2|w3)\.weight\Z")
++
++
++def require(condition, message):
++    if not condition:
++        raise ValueError(message)
++
++
++def utc_now():
++    return datetime.datetime.now(datetime.timezone.utc).isoformat()
++
++
++def read_json(path):
++    with Path(path).open("r", encoding="utf-8") as handle:
++        return json.load(handle)
++
++
++def write_json(path, data):
++    path = Path(path)
++    temporary = path.with_name(path.name + ".tmp")
++    with temporary.open("x", encoding="utf-8") as handle:
++        json.dump(data, handle, indent=2, ensure_ascii=True)
++        handle.write("\n")
++    temporary.replace(path)
++
++
++def file_hash(path):
++    digest = hashlib.sha256()
++    with Path(path).open("rb") as handle:
++        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
++            digest.update(block)
++    return digest.hexdigest()
++
++
++def load_frequencies(path, layers, experts, hash_layers, experts_per_token, model_path=None):
++    """Validate the native summary and its final publication manifest."""
++    path = Path(path).expanduser().resolve()
++    require(path.is_file(), f"Missing native expert frequencies: {path}")
++    original_hash = file_hash(path)
++    data = read_json(path)
++    require(data.get("schema") == "native-routed-expert-frequencies-v1",
++            "Only native routed-expert frequency JSON is accepted; rank TXT logs are unsupported")
++    require(data.get("status") == "complete", "Frequency summary is not complete")
++    manifest_path = path.parent / "frequency_manifest.json"
++    require(manifest_path.is_file(), "Missing final frequency_manifest.json publication record")
++    original_manifest_hash = file_hash(manifest_path)
++    manifest = read_json(manifest_path)
++    require(manifest.get("schema") == "native-routed-expert-frequency-manifest-v1"
++            and manifest.get("status") == "complete", "Invalid/incomplete frequency manifest")
++    reference = manifest.get("frequencies", {})
++    require(reference.get("sha256") == original_hash, "Frequency JSON SHA256 differs from its manifest")
++    require(Path(reference.get("path", "")).expanduser().resolve() == path,
++            "Frequency manifest references a different frequency file")
++    for key, expected in (("num_hidden_layers", layers), ("original_experts", experts),
++                          ("num_hash_layers", hash_layers), ("experts_per_token", experts_per_token),
++                          ("moe_layer_ids", list(range(layers)))):
++        require(data.get(key) == expected and manifest.get(key) == expected,
++                f"Frequency dimensions do not match source model: {key}")
++    ids = data.get("selected_ids")
++    require(isinstance(ids, list) and bool(ids)
++            and all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in ids)
++            and len(ids) == len(set(ids)), "Frequency selected IDs must be unique nonnegative integers")
++    require(data.get("sample_count") == len(ids) and manifest.get("selected_ids") == ids
++            and manifest.get("sample_count") == len(ids), "Frequency sample-ID coverage mismatch")
++    dataset_sha = data.get("dataset_sha256")
++    require(isinstance(dataset_sha, str) and len(dataset_sha) == 64
++            and all(char in "0123456789abcdef" for char in dataset_sha), "Missing dataset SHA256")
++    for key in ("dataset_sha256", "results", "results_sha256", "selection", "prompt_tokens",
++                "completion_tokens", "routed_prefill_rows", "routed_decode_rows"):
++        require(data.get(key) == manifest.get(key), f"Frequency/manifest provenance mismatch: {key}")
++    sources = manifest.get("sources")
++    require(isinstance(sources, list) and [item.get("id") for item in sources] == ids,
++            "Frequency manifest does not identify each selected response artifact once")
++    # Provenance must still refer to the exact immutable source bytes. A
++    # standalone JSON edit cannot silently replace the collected responses.
++    from main_generation_server import dataset_fingerprint, read_results, validate_dataset_sha256
++    from merge_topk_logs import summarize_records
++    dataset_path, results_path = Path(data.get("dataset", "")), Path(data.get("results", ""))
++    require(dataset_path.is_file() and results_path.is_file(), "Frequency source dataset/checkpoint is missing")
++    require(dataset_fingerprint([dataset_path]) == dataset_sha, "Frequency dataset SHA256 no longer matches")
++    require(file_hash(results_path) == data.get("results_sha256"), "Frequency checkpoint SHA256 no longer matches")
++    committed = read_results(results_path)
++    validate_dataset_sha256(committed, dataset_sha)
++    by_id = {record["id"]: record for record in committed}
++    for source in sources:
++        require(source["id"] in by_id, "Frequency source sample is absent from the committed checkpoint")
++        record = by_id[source["id"]]
++        require({key: value for key, value in source.items() if key != "id"}
++                == record.get("routed_experts_artifact"), "Frequency source differs from committed artifact reference")
++    replayed, _ = summarize_records([by_id[sample_id] for sample_id in ids], layers=layers,
++                                    experts=experts, experts_per_token=experts_per_token,
++                                    hash_layers=hash_layers)
++    for key in ("model_path", "sampling", "sample_count", "selected_ids", "prompt_tokens",
++                "completion_tokens", "routed_prefill_rows", "routed_decode_rows", "layers"):
++        require(data.get(key) == replayed[key], f"Frequency JSON differs from replayed response artifacts: {key}")
++    if model_path is not None:
++        require(isinstance(data.get("model_path"), str)
++                and Path(data["model_path"]).expanduser().resolve() == Path(model_path).resolve(),
++                "Frequency collection model path differs from the checkpoint being pruned")
++    require(isinstance(data.get("sampling"), dict), "Missing frequency sampling metadata")
++    p, g = data.get("prompt_tokens"), data.get("completion_tokens")
++    require(isinstance(p, int) and not isinstance(p, bool) and p >= len(ids)
++            and isinstance(g, int) and not isinstance(g, bool) and g >= len(ids),
++            "Invalid aggregate prompt/completion token counts")
++    require(data.get("routed_prefill_rows") == p and data.get("routed_decode_rows") == g - len(ids),
++            "Invalid aggregate P/G routed-row accounting")
++    layer_records = data.get("layers")
++    require(isinstance(layer_records, dict) and set(layer_records) == {str(layer) for layer in range(layers)},
++            "Incomplete frequency layer coverage")
++    for layer in range(layers):
++        record = layer_records[str(layer)]
++        for phase in ("prefill", "decode", "total"):
++            values = record.get(phase)
++            require(isinstance(values, list) and len(values) == experts
++                    and all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
++                            for value in values), f"Layer {layer}: invalid {phase} counts")
++        require(all(total == prefill + decode for total, prefill, decode in
++                    zip(record["total"], record["prefill"], record["decode"])),
++                f"Layer {layer}: total counts differ from prefill+decode")
++        require(sum(record["prefill"]) == p * experts_per_token
++                and sum(record["decode"]) == (g - len(ids)) * experts_per_token,
++                f"Layer {layer}: token/expert-observation conservation failed")
++        require(record.get("hash_layer_unchanged") == (layer < hash_layers),
++                f"Layer {layer}: incorrect hash-layer policy")
++    require(file_hash(path) == original_hash, "Frequency JSON changed while being loaded")
++    require(file_hash(manifest_path) == original_manifest_hash,
++            "Frequency manifest changed while being loaded")
++    require(dataset_fingerprint([dataset_path]) == dataset_sha,
++            "Frequency dataset changed while replaying source artifacts")
++    require(file_hash(results_path) == data.get("results_sha256"),
++            "Frequency checkpoint changed while replaying source artifacts")
++    return data, {"path": str(path), "sha256": original_hash,
++                  "manifest_path": str(manifest_path), "manifest_sha256": original_manifest_hash,
++                  "dataset_sha256": dataset_sha, "results": data["results"],
++                  "results_sha256": data["results_sha256"], "selection": data["selection"],
++                  "selected_ids": ids, "sample_count": len(ids),
++                  "counting_policy": data.get("counting_policy"),
++                  "prompt_tokens": p, "completion_tokens": g,
++                  "routed_prefill_rows": p, "routed_decode_rows": g - len(ids)}
++
++
++def choose_experts(counts, top_k):
++    require(0 < top_k <= len(counts), "Invalid top-k")
++    ranking = sorted(range(len(counts)), key=lambda expert: (-counts[expert], expert))
++    return sorted(ranking[:top_k]), ranking
++
++
++def make_plan(weight_map, selections, layers, experts, hash_layers):
++    by_shard = collections.defaultdict(list)
++    expected_experts = {
++        layer: {(expert, f".w{projection}.weight")
++                for expert in range(experts) for projection in (1, 2, 3)}
++        for layer in range(layers)
++    }
++    prefixes = {}
++    output_keys = set()
++    gate_rows = {}
++    for key in weight_map:
++        match = EXPERT_RE.fullmatch(key)
++        if match:
++            layer, expert = int(match["layer"]), int(match["expert"])
++            require(layer in expected_experts, f"Unexpected expert layer: {key}")
++            pair = (expert, match["suffix"])
++            require(pair in expected_experts[layer], f"Unexpected/duplicate expert: {key}")
++            expected_experts[layer].remove(pair)
++            prefix = match["prefix"]
++            require(layer not in prefixes or prefixes[layer] == prefix,
++                    f"Inconsistent expert prefix in layer {layer}")
++            prefixes[layer] = prefix
++        else:
++            require(".ffn.experts." not in key or MTP_EXPERT_RE.fullmatch(key) is not None,
++                    f"Unsupported expert tensor: {key}")
++    for layer, missing in expected_experts.items():
++        require(not missing, f"Layer {layer} is missing {len(missing)} expert tensors")
++        gate_prefix = prefixes[layer].rsplit(".experts.", 1)[0] + ".gate."
++        for suffix in (("weight",) if layer < hash_layers else ("weight", "bias")):
++            gate_key = gate_prefix + suffix
++            require(gate_key in weight_map, f"Missing gate tensor: {gate_key}")
++            gate_rows[gate_key] = None if layer < hash_layers else selections[layer]
++        if layer < hash_layers:
++            require(gate_prefix + "tid2eid" in weight_map,
++                    f"Missing hash routing table: {gate_prefix}tid2eid")
++
++    for key, shard in weight_map.items():
++        shard_path = Path(shard)
++        require(not shard_path.is_absolute() and ".." not in shard_path.parts,
++                f"Unsafe shard path: {shard}")
++        match = EXPERT_RE.fullmatch(key)
++        new_key = key
++        if match:
++            layer, expert = int(match["layer"]), int(match["expert"])
++            selected = selections[layer]
++            if expert not in selected:
++                continue
++            new_key = match["prefix"] + str(selected.index(expert)) + match["suffix"]
++        require(new_key not in output_keys, f"Duplicate output tensor: {new_key}")
++        output_keys.add(new_key)
++        by_shard[shard].append((key, new_key, gate_rows.get(key)))
++    removed = sum((experts - len(selections[layer])) * 3 for layer in range(layers))
++    require(len(output_keys) == len(weight_map) - removed, "Incorrect output tensor count")
++    return dict(by_shard), output_keys, set(gate_rows)
++
++
++def copy_assets(source, output):
++    weight_suffixes = {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".h5", ".msgpack"}
++    for path in sorted(source.rglob("*")):
++        relative = path.relative_to(source)
++        if any(part in {".git", ".cache", "__pycache__"} for part in relative.parts):
++            continue
++        if not path.is_file() or path.suffix in weight_suffixes:
++            continue
++        if relative.as_posix() in {"config.json", "model.safetensors.index.json"}:
++            continue
++        destination = output / relative
++        destination.parent.mkdir(parents=True, exist_ok=True)
++        shutil.copy2(path, destination)
++
++
++def rebuild(args):
++    import torch
++    from safetensors import safe_open
++    from safetensors.torch import save_file
++
++    source, frequencies, output = [Path(p).resolve() for p in (args.model, args.frequencies, args.output)]
++    require(source.is_dir(), f"Missing model directory: {source}")
++    require(frequencies.is_file(), f"Missing native frequency JSON: {frequencies}")
++    require(output != source and source not in output.parents,
++            "Output directory must be outside the source checkpoint")
++    require(not output.exists() or (output.is_dir() and not any(output.iterdir())),
++            f"Output must be a new or empty staging directory: {output}")
++    config_path = source / "config.json"
++    index_path = source / "model.safetensors.index.json"
++    config, index = read_json(config_path), read_json(index_path)
++    layers = config["num_hidden_layers"]
++    experts = config["n_routed_experts"]
++    hash_layers = config["num_hash_layers"]
++    require(layers == args.layers, f"Expected {args.layers} layers, found {layers}")
++    require(experts == args.experts, f"Expected {args.experts} experts, found {experts}")
++    require(hash_layers == args.hash_layers,
++            f"Expected {args.hash_layers} hash layers, found {hash_layers}")
++    require(config["num_experts_per_tok"] <= args.top_k <= experts,
++            "top-k must retain at least num_experts_per_tok experts")
++    weight_map = index["weight_map"]
++    frequency_data, frequency_source = load_frequencies(
++        frequencies, layers, experts, hash_layers, config["num_experts_per_tok"], source)
++    records = {}
++    print(f"Selecting experts from {frequency_data['sample_count']} committed request artifacts", flush=True)
++    for layer in range(layers):
++        layer_frequency = frequency_data["layers"][str(layer)]
++        counts = layer_frequency["total"]
++        selected, ranking = choose_experts(counts, args.top_k)
++        require(layer < hash_layers or sum(count > 0 for count in counts) >= args.top_k,
++                f"Layer {layer} observed fewer than {args.top_k} distinct experts")
++        records[layer] = {
++            "counts_by_original_expert_id": counts,
++            "prefill_counts_by_original_expert_id": layer_frequency["prefill"],
++            "decode_counts_by_original_expert_id": layer_frequency["decode"],
++            "expert_observations": sum(counts),
++            "pooled_top_k_original_expert_ids": selected,
++            "frequency_ranking_original_expert_ids": ranking,
++            "retained_original_expert_ids": list(range(experts)) if layer < hash_layers else selected,
++            "hash_layer_unchanged": layer < hash_layers,
++        }
++        print(f"Layer {layer:02d}: observations={sum(counts)}, top_k={selected}", flush=True)
++    require(set(records) == set(range(layers)), "Incomplete layer frequency coverage")
++    selections = {layer: records[layer]["retained_original_expert_ids"] for layer in range(layers)}
++    plan, expected_keys, gate_keys = make_plan(weight_map, selections, layers, experts, hash_layers)
++    output.mkdir(parents=True, exist_ok=True)
++    manifest = {
++        "schema_version": 2, "status": "building", "created_utc": utc_now(),
++        "source_model": str(source), "output_model": str(output),
++        "source_config_sha256": file_hash(config_path),
++        "source_index_sha256": file_hash(index_path),
++        "calibration_method": "vllm-native-http-routed-experts",
++        "frequency_source": frequency_source,
++        "selection_rule": "Use total=prefill+decode logical expert counts from selected committed HTTP request artifacts; sort by decreasing count, then increasing expert ID; retain top-k; remap retained IDs in increasing original-ID order.",
++        "padding_policy": "Require native response shape (P+G-1,L,K). No rank logs, warmup data or unreferenced response artifacts contribute. Expert ID zero remains a valid logical expert.",
++        "mtp_policy": "All mtp.* tensors and original MTP config fields are preserved unchanged; MTP layers were not calibrated or pruned. This checkpoint is intended for ordinary decoding without MTP speculative decoding.",
++        "top_k": args.top_k, "original_experts": experts,
++        "num_hash_layers": hash_layers, "num_hidden_layers": layers,
++        "layers": {str(layer): records[layer] for layer in range(layers)},
++        "written_shards": [],
++    }
++    manifest_path = output / "pruning_manifest.json"
++    write_json(manifest_path, manifest)
++    output_map = {}
++    total_size = 0
++    for shard_number, (shard, entries) in enumerate(sorted(plan.items()), 1):
++        destination = output / shard
++        destination.parent.mkdir(parents=True, exist_ok=True)
++        tensors = {}
++        with safe_open(str(source / shard), framework="pt", device="cpu") as reader:
++            shard_keys = set(reader.keys())
++            for old_key, new_key, rows in entries:
++                require(old_key in shard_keys, f"Indexed tensor missing from shard {shard}: {old_key}")
++                if old_key in gate_keys:
++                    shape = reader.get_slice(old_key).get_shape()
++                    require(shape and shape[0] == experts,
++                            f"Invalid original gate shape {shape}: {old_key}")
++                    require(len(shape) == (2 if old_key.endswith(".weight") else 1),
++                            f"Invalid gate tensor rank: {old_key} {shape}")
++                    if old_key.endswith(".weight"):
++                        require(shape[1] == config["hidden_size"],
++                                f"Invalid gate hidden size: {old_key} {shape}")
++                tensor = reader.get_tensor(old_key)
++                if rows is not None:
++                    tensor = tensor.index_select(0, torch.tensor(rows, dtype=torch.long)).contiguous()
++                tensors[new_key] = tensor
++                output_map[new_key] = shard
++                total_size += tensor.numel() * tensor.element_size()
++            shard_metadata = reader.metadata()
++            save_file(tensors, str(destination), metadata=shard_metadata)
++        tensor_count = len(tensors)
++        del tensor
++        tensors.clear()
++        gc.collect()
++        manifest["written_shards"].append({
++            "file": shard, "tensors": tensor_count, "bytes": destination.stat().st_size,
++        })
++        write_json(manifest_path, manifest)
++        print(f"Wrote shard {shard_number}/{len(plan)}: {shard} ({tensor_count} tensors)", flush=True)
++    require(set(output_map) == expected_keys, "Written tensor keys differ from pruning plan")
++    config["n_routed_experts"] = args.top_k
++    config["num_experts_per_layer"] = [len(selections[layer]) for layer in range(layers)]
++    copy_assets(source, output)
++    write_json(output / "config.json", config)
++    metadata = dict(index.get("metadata") or {})
++    metadata["total_size"] = total_size
++    write_json(output / "model.safetensors.index.json", {
++        "metadata": metadata, "weight_map": dict(sorted(output_map.items())),
++    })
++    manifest.update(status="complete", completed_utc=utc_now(),
++                    tensor_count=len(output_map), total_tensor_bytes=total_size,
++                    num_experts_per_layer=config["num_experts_per_layer"])
++    write_json(manifest_path, manifest)
++    print(json.dumps({"status": "complete", "output": str(output),
++                      "tensor_count": len(output_map), "total_tensor_bytes": total_size}, indent=2), flush=True)
++
++
++def self_test():
++    kept, ranking = choose_experts([4, 8, 8, 0, 7], 3)
++    assert kept == [1, 2, 4] and ranking == [1, 2, 4, 0, 3]
++    assert choose_experts([2, 2, 2, 2], 2)[0] == [0, 1]
++    mapping = {}
++    for layer in range(3):
++        for expert in range(4):
++            for projection in (1, 2, 3):
++                mapping[f"model.layers.{layer}.ffn.experts.{expert}.w{projection}.weight"] = "a.safetensors"
++        for suffix in (("weight",) if layer == 0 else ("weight", "bias")):
++            mapping[f"model.layers.{layer}.ffn.gate.{suffix}"] = "a.safetensors"
++    mapping["model.layers.0.ffn.gate.tid2eid"] = "a.safetensors"
++    mapping["mtp.0.ffn.experts.0.w1.weight"] = "a.safetensors"
++    selections = {0: [0, 1, 2, 3], 1: [1, 3], 2: [0, 2]}
++    plan, keys, _ = make_plan(mapping, selections, 3, 4, 1)
++    remaps = {old: (new, rows) for old, new, rows in plan["a.safetensors"]}
++    assert len(keys) == len(mapping) - 12
++    assert remaps["model.layers.1.ffn.experts.3.w2.weight"][0] == "model.layers.1.ffn.experts.1.w2.weight"
++    assert remaps["model.layers.0.ffn.gate.weight"][1] is None
++    assert remaps["model.layers.1.ffn.gate.bias"][1] == [1, 3]
++    assert remaps["mtp.0.ffn.experts.0.w1.weight"] == ("mtp.0.ffn.experts.0.w1.weight", None)
++    print("Self-test passed: frequency tie order, expert remapping, unchanged hash layers, gate bias rows, and MTP preservation.", flush=True)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--model", default="/mnt/share/DeepSeek-V4-Flash-Bf16")
++    parser.add_argument("--frequencies", help="Native expert_frequencies.json with its frequency_manifest.json")
++    parser.add_argument("--output")
++    parser.add_argument("--top-k", type=int, default=16)
++    parser.add_argument("--workers", type=int, default=8, help="Compatibility option; native frequencies are already pooled")
++    parser.add_argument("--layers", type=int, default=43)
++    parser.add_argument("--experts", type=int, default=256)
++    parser.add_argument("--hash-layers", type=int, default=3)
++    parser.add_argument("--self-test", action="store_true")
++    args = parser.parse_args()
++    if args.self_test:
++        self_test()
++    else:
++        require(args.output, "--output is required")
++        require(args.frequencies, "--frequencies is required; rank TXT logs are unsupported")
++        require(args.workers > 0, "workers must be positive")
++        rebuild(args)
++
++
++if __name__ == "__main__":
++    main()
+--- a/util/rebuild_top8.py
++++ /dev/null
+@@ -1,404 +0,0 @@
+-#!/usr/bin/env python3
+-"""Rebuild a DeepSeek-V4 checkpoint from validated native routed-expert frequencies."""
+-
+-import argparse
+-import collections
+-import datetime
+-import gc
+-import hashlib
+-import json
+-import re
+-import shutil
+-from pathlib import Path
+-
+-
+-EXPERT_RE = re.compile(
+-    r"(?P<prefix>.*layers\.(?P<layer>\d+)\.ffn\.experts\.)"
+-    r"(?P<expert>\d+)(?P<suffix>\.(?:w1|w2|w3)\.weight)\Z"
+-)
+-MTP_EXPERT_RE = re.compile(r"mtp\.\d+\.ffn\.experts\.\d+\.(?:w1|w2|w3)\.weight\Z")
+-
+-
+-def require(condition, message):
+-    if not condition:
+-        raise ValueError(message)
+-
+-
+-def utc_now():
+-    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+-
+-
+-def read_json(path):
+-    with Path(path).open("r", encoding="utf-8") as handle:
+-        return json.load(handle)
+-
+-
+-def write_json(path, data):
+-    path = Path(path)
+-    temporary = path.with_name(path.name + ".tmp")
+-    with temporary.open("x", encoding="utf-8") as handle:
+-        json.dump(data, handle, indent=2, ensure_ascii=True)
+-        handle.write("\n")
+-    temporary.replace(path)
+-
+-
+-def file_hash(path):
+-    digest = hashlib.sha256()
+-    with Path(path).open("rb") as handle:
+-        for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+-            digest.update(block)
+-    return digest.hexdigest()
+-
+-
+-def load_frequencies(path, layers, experts, hash_layers, experts_per_token, model_path=None):
+-    """Validate the native summary and its final publication manifest."""
+-    path = Path(path).expanduser().resolve()
+-    require(path.is_file(), f"Missing native expert frequencies: {path}")
+-    original_hash = file_hash(path)
+-    data = read_json(path)
+-    require(data.get("schema") == "native-routed-expert-frequencies-v1",
+-            "Only native routed-expert frequency JSON is accepted; rank TXT logs are unsupported")
+-    require(data.get("status") == "complete", "Frequency summary is not complete")
+-    manifest_path = path.parent / "frequency_manifest.json"
+-    require(manifest_path.is_file(), "Missing final frequency_manifest.json publication record")
+-    original_manifest_hash = file_hash(manifest_path)
+-    manifest = read_json(manifest_path)
+-    require(manifest.get("schema") == "native-routed-expert-frequency-manifest-v1"
+-            and manifest.get("status") == "complete", "Invalid/incomplete frequency manifest")
+-    reference = manifest.get("frequencies", {})
+-    require(reference.get("sha256") == original_hash, "Frequency JSON SHA256 differs from its manifest")
+-    require(Path(reference.get("path", "")).expanduser().resolve() == path,
+-            "Frequency manifest references a different frequency file")
+-    for key, expected in (("num_hidden_layers", layers), ("original_experts", experts),
+-                          ("num_hash_layers", hash_layers), ("experts_per_token", experts_per_token),
+-                          ("moe_layer_ids", list(range(layers)))):
+-        require(data.get(key) == expected and manifest.get(key) == expected,
+-                f"Frequency dimensions do not match source model: {key}")
+-    ids = data.get("selected_ids")
+-    require(isinstance(ids, list) and bool(ids)
+-            and all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in ids)
+-            and len(ids) == len(set(ids)), "Frequency selected IDs must be unique nonnegative integers")
+-    require(data.get("sample_count") == len(ids) and manifest.get("selected_ids") == ids
+-            and manifest.get("sample_count") == len(ids), "Frequency sample-ID coverage mismatch")
+-    dataset_sha = data.get("dataset_sha256")
+-    require(isinstance(dataset_sha, str) and len(dataset_sha) == 64
+-            and all(char in "0123456789abcdef" for char in dataset_sha), "Missing dataset SHA256")
+-    for key in ("dataset_sha256", "results", "results_sha256", "selection", "prompt_tokens",
+-                "completion_tokens", "routed_prefill_rows", "routed_decode_rows"):
+-        require(data.get(key) == manifest.get(key), f"Frequency/manifest provenance mismatch: {key}")
+-    sources = manifest.get("sources")
+-    require(isinstance(sources, list) and [item.get("id") for item in sources] == ids,
+-            "Frequency manifest does not identify each selected response artifact once")
+-    # Provenance must still refer to the exact immutable source bytes. A
+-    # standalone JSON edit cannot silently replace the collected responses.
+-    from main_generation_server import dataset_fingerprint, read_results, validate_dataset_sha256
+-    from merge_topk_logs import summarize_records
+-    dataset_path, results_path = Path(data.get("dataset", "")), Path(data.get("results", ""))
+-    require(dataset_path.is_file() and results_path.is_file(), "Frequency source dataset/checkpoint is missing")
+-    require(dataset_fingerprint([dataset_path]) == dataset_sha, "Frequency dataset SHA256 no longer matches")
+-    require(file_hash(results_path) == data.get("results_sha256"), "Frequency checkpoint SHA256 no longer matches")
+-    committed = read_results(results_path)
+-    validate_dataset_sha256(committed, dataset_sha)
+-    by_id = {record["id"]: record for record in committed}
+-    for source in sources:
+-        require(source["id"] in by_id, "Frequency source sample is absent from the committed checkpoint")
+-        record = by_id[source["id"]]
+-        require({key: value for key, value in source.items() if key != "id"}
+-                == record.get("routed_experts_artifact"), "Frequency source differs from committed artifact reference")
+-    replayed, _ = summarize_records([by_id[sample_id] for sample_id in ids], layers=layers,
+-                                    experts=experts, experts_per_token=experts_per_token,
+-                                    hash_layers=hash_layers)
+-    for key in ("model_path", "sampling", "sample_count", "selected_ids", "prompt_tokens",
+-                "completion_tokens", "routed_prefill_rows", "routed_decode_rows", "layers"):
+-        require(data.get(key) == replayed[key], f"Frequency JSON differs from replayed response artifacts: {key}")
+-    if model_path is not None:
+-        require(isinstance(data.get("model_path"), str)
+-                and Path(data["model_path"]).expanduser().resolve() == Path(model_path).resolve(),
+-                "Frequency collection model path differs from the checkpoint being pruned")
+-    require(isinstance(data.get("sampling"), dict), "Missing frequency sampling metadata")
+-    p, g = data.get("prompt_tokens"), data.get("completion_tokens")
+-    require(isinstance(p, int) and not isinstance(p, bool) and p >= len(ids)
+-            and isinstance(g, int) and not isinstance(g, bool) and g >= len(ids),
+-            "Invalid aggregate prompt/completion token counts")
+-    require(data.get("routed_prefill_rows") == p and data.get("routed_decode_rows") == g - len(ids),
+-            "Invalid aggregate P/G routed-row accounting")
+-    layer_records = data.get("layers")
+-    require(isinstance(layer_records, dict) and set(layer_records) == {str(layer) for layer in range(layers)},
+-            "Incomplete frequency layer coverage")
+-    for layer in range(layers):
+-        record = layer_records[str(layer)]
+-        for phase in ("prefill", "decode", "total"):
+-            values = record.get(phase)
+-            require(isinstance(values, list) and len(values) == experts
+-                    and all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+-                            for value in values), f"Layer {layer}: invalid {phase} counts")
+-        require(all(total == prefill + decode for total, prefill, decode in
+-                    zip(record["total"], record["prefill"], record["decode"])),
+-                f"Layer {layer}: total counts differ from prefill+decode")
+-        require(sum(record["prefill"]) == p * experts_per_token
+-                and sum(record["decode"]) == (g - len(ids)) * experts_per_token,
+-                f"Layer {layer}: token/expert-observation conservation failed")
+-        require(record.get("hash_layer_unchanged") == (layer < hash_layers),
+-                f"Layer {layer}: incorrect hash-layer policy")
+-    require(file_hash(path) == original_hash, "Frequency JSON changed while being loaded")
+-    require(file_hash(manifest_path) == original_manifest_hash,
+-            "Frequency manifest changed while being loaded")
+-    require(dataset_fingerprint([dataset_path]) == dataset_sha,
+-            "Frequency dataset changed while replaying source artifacts")
+-    require(file_hash(results_path) == data.get("results_sha256"),
+-            "Frequency checkpoint changed while replaying source artifacts")
+-    return data, {"path": str(path), "sha256": original_hash,
+-                  "manifest_path": str(manifest_path), "manifest_sha256": original_manifest_hash,
+-                  "dataset_sha256": dataset_sha, "results": data["results"],
+-                  "results_sha256": data["results_sha256"], "selection": data["selection"],
+-                  "selected_ids": ids, "sample_count": len(ids),
+-                  "counting_policy": data.get("counting_policy"),
+-                  "prompt_tokens": p, "completion_tokens": g,
+-                  "routed_prefill_rows": p, "routed_decode_rows": g - len(ids)}
+-
+-
+-def choose_experts(counts, top_k):
+-    require(0 < top_k <= len(counts), "Invalid top-k")
+-    ranking = sorted(range(len(counts)), key=lambda expert: (-counts[expert], expert))
+-    return sorted(ranking[:top_k]), ranking
+-
+-
+-def make_plan(weight_map, selections, layers, experts, hash_layers):
+-    by_shard = collections.defaultdict(list)
+-    expected_experts = {
+-        layer: {(expert, f".w{projection}.weight")
+-                for expert in range(experts) for projection in (1, 2, 3)}
+-        for layer in range(layers)
+-    }
+-    prefixes = {}
+-    output_keys = set()
+-    gate_rows = {}
+-    for key in weight_map:
+-        match = EXPERT_RE.fullmatch(key)
+-        if match:
+-            layer, expert = int(match["layer"]), int(match["expert"])
+-            require(layer in expected_experts, f"Unexpected expert layer: {key}")
+-            pair = (expert, match["suffix"])
+-            require(pair in expected_experts[layer], f"Unexpected/duplicate expert: {key}")
+-            expected_experts[layer].remove(pair)
+-            prefix = match["prefix"]
+-            require(layer not in prefixes or prefixes[layer] == prefix,
+-                    f"Inconsistent expert prefix in layer {layer}")
+-            prefixes[layer] = prefix
+-        else:
+-            require(".ffn.experts." not in key or MTP_EXPERT_RE.fullmatch(key) is not None,
+-                    f"Unsupported expert tensor: {key}")
+-    for layer, missing in expected_experts.items():
+-        require(not missing, f"Layer {layer} is missing {len(missing)} expert tensors")
+-        gate_prefix = prefixes[layer].rsplit(".experts.", 1)[0] + ".gate."
+-        for suffix in (("weight",) if layer < hash_layers else ("weight", "bias")):
+-            gate_key = gate_prefix + suffix
+-            require(gate_key in weight_map, f"Missing gate tensor: {gate_key}")
+-            gate_rows[gate_key] = None if layer < hash_layers else selections[layer]
+-        if layer < hash_layers:
+-            require(gate_prefix + "tid2eid" in weight_map,
+-                    f"Missing hash routing table: {gate_prefix}tid2eid")
+-
+-    for key, shard in weight_map.items():
+-        shard_path = Path(shard)
+-        require(not shard_path.is_absolute() and ".." not in shard_path.parts,
+-                f"Unsafe shard path: {shard}")
+-        match = EXPERT_RE.fullmatch(key)
+-        new_key = key
+-        if match:
+-            layer, expert = int(match["layer"]), int(match["expert"])
+-            selected = selections[layer]
+-            if expert not in selected:
+-                continue
+-            new_key = match["prefix"] + str(selected.index(expert)) + match["suffix"]
+-        require(new_key not in output_keys, f"Duplicate output tensor: {new_key}")
+-        output_keys.add(new_key)
+-        by_shard[shard].append((key, new_key, gate_rows.get(key)))
+-    removed = sum((experts - len(selections[layer])) * 3 for layer in range(layers))
+-    require(len(output_keys) == len(weight_map) - removed, "Incorrect output tensor count")
+-    return dict(by_shard), output_keys, set(gate_rows)
+-
+-
+-def copy_assets(source, output):
+-    weight_suffixes = {".safetensors", ".bin", ".pt", ".pth", ".gguf", ".h5", ".msgpack"}
+-    for path in sorted(source.rglob("*")):
+-        relative = path.relative_to(source)
+-        if any(part in {".git", ".cache", "__pycache__"} for part in relative.parts):
+-            continue
+-        if not path.is_file() or path.suffix in weight_suffixes:
+-            continue
+-        if relative.as_posix() in {"config.json", "model.safetensors.index.json"}:
+-            continue
+-        destination = output / relative
+-        destination.parent.mkdir(parents=True, exist_ok=True)
+-        shutil.copy2(path, destination)
+-
+-
+-def rebuild(args):
+-    import torch
+-    from safetensors import safe_open
+-    from safetensors.torch import save_file
+-
+-    source, frequencies, output = [Path(p).resolve() for p in (args.model, args.frequencies, args.output)]
+-    require(source.is_dir(), f"Missing model directory: {source}")
+-    require(frequencies.is_file(), f"Missing native frequency JSON: {frequencies}")
+-    require(output != source and source not in output.parents,
+-            "Output directory must be outside the source checkpoint")
+-    require(not output.exists() or (output.is_dir() and not any(output.iterdir())),
+-            f"Output must be a new or empty staging directory: {output}")
+-    config_path = source / "config.json"
+-    index_path = source / "model.safetensors.index.json"
+-    config, index = read_json(config_path), read_json(index_path)
+-    layers = config["num_hidden_layers"]
+-    experts = config["n_routed_experts"]
+-    hash_layers = config["num_hash_layers"]
+-    require(layers == args.layers, f"Expected {args.layers} layers, found {layers}")
+-    require(experts == args.experts, f"Expected {args.experts} experts, found {experts}")
+-    require(hash_layers == args.hash_layers,
+-            f"Expected {args.hash_layers} hash layers, found {hash_layers}")
+-    require(config["num_experts_per_tok"] <= args.top_k <= experts,
+-            "top-k must retain at least num_experts_per_tok experts")
+-    weight_map = index["weight_map"]
+-    frequency_data, frequency_source = load_frequencies(
+-        frequencies, layers, experts, hash_layers, config["num_experts_per_tok"], source)
+-    records = {}
+-    print(f"Selecting experts from {frequency_data['sample_count']} committed request artifacts", flush=True)
+-    for layer in range(layers):
+-        layer_frequency = frequency_data["layers"][str(layer)]
+-        counts = layer_frequency["total"]
+-        selected, ranking = choose_experts(counts, args.top_k)
+-        require(layer < hash_layers or sum(count > 0 for count in counts) >= args.top_k,
+-                f"Layer {layer} observed fewer than {args.top_k} distinct experts")
+-        records[layer] = {
+-            "counts_by_original_expert_id": counts,
+-            "prefill_counts_by_original_expert_id": layer_frequency["prefill"],
+-            "decode_counts_by_original_expert_id": layer_frequency["decode"],
+-            "expert_observations": sum(counts),
+-            "pooled_top_k_original_expert_ids": selected,
+-            "frequency_ranking_original_expert_ids": ranking,
+-            "retained_original_expert_ids": list(range(experts)) if layer < hash_layers else selected,
+-            "hash_layer_unchanged": layer < hash_layers,
+-        }
+-        print(f"Layer {layer:02d}: observations={sum(counts)}, top_k={selected}", flush=True)
+-    require(set(records) == set(range(layers)), "Incomplete layer frequency coverage")
+-    selections = {layer: records[layer]["retained_original_expert_ids"] for layer in range(layers)}
+-    plan, expected_keys, gate_keys = make_plan(weight_map, selections, layers, experts, hash_layers)
+-    output.mkdir(parents=True, exist_ok=True)
+-    manifest = {
+-        "schema_version": 2, "status": "building", "created_utc": utc_now(),
+-        "source_model": str(source), "output_model": str(output),
+-        "source_config_sha256": file_hash(config_path),
+-        "source_index_sha256": file_hash(index_path),
+-        "calibration_method": "vllm-native-http-routed-experts",
+-        "frequency_source": frequency_source,
+-        "selection_rule": "Use total=prefill+decode logical expert counts from selected committed HTTP request artifacts; sort by decreasing count, then increasing expert ID; retain top-k; remap retained IDs in increasing original-ID order.",
+-        "padding_policy": "Require native response shape (P+G-1,L,K). No rank logs, warmup data or unreferenced response artifacts contribute. Expert ID zero remains a valid logical expert.",
+-        "mtp_policy": "All mtp.* tensors and original MTP config fields are preserved unchanged; MTP layers were not calibrated or pruned. This checkpoint is intended for ordinary decoding without MTP speculative decoding.",
+-        "top_k": args.top_k, "original_experts": experts,
+-        "num_hash_layers": hash_layers, "num_hidden_layers": layers,
+-        "layers": {str(layer): records[layer] for layer in range(layers)},
+-        "written_shards": [],
+-    }
+-    manifest_path = output / "pruning_manifest.json"
+-    write_json(manifest_path, manifest)
+-    output_map = {}
+-    total_size = 0
+-    for shard_number, (shard, entries) in enumerate(sorted(plan.items()), 1):
+-        destination = output / shard
+-        destination.parent.mkdir(parents=True, exist_ok=True)
+-        tensors = {}
+-        with safe_open(str(source / shard), framework="pt", device="cpu") as reader:
+-            shard_keys = set(reader.keys())
+-            for old_key, new_key, rows in entries:
+-                require(old_key in shard_keys, f"Indexed tensor missing from shard {shard}: {old_key}")
+-                if old_key in gate_keys:
+-                    shape = reader.get_slice(old_key).get_shape()
+-                    require(shape and shape[0] == experts,
+-                            f"Invalid original gate shape {shape}: {old_key}")
+-                    require(len(shape) == (2 if old_key.endswith(".weight") else 1),
+-                            f"Invalid gate tensor rank: {old_key} {shape}")
+-                    if old_key.endswith(".weight"):
+-                        require(shape[1] == config["hidden_size"],
+-                                f"Invalid gate hidden size: {old_key} {shape}")
+-                tensor = reader.get_tensor(old_key)
+-                if rows is not None:
+-                    tensor = tensor.index_select(0, torch.tensor(rows, dtype=torch.long)).contiguous()
+-                tensors[new_key] = tensor
+-                output_map[new_key] = shard
+-                total_size += tensor.numel() * tensor.element_size()
+-            shard_metadata = reader.metadata()
+-            save_file(tensors, str(destination), metadata=shard_metadata)
+-        tensor_count = len(tensors)
+-        del tensor
+-        tensors.clear()
+-        gc.collect()
+-        manifest["written_shards"].append({
+-            "file": shard, "tensors": tensor_count, "bytes": destination.stat().st_size,
+-        })
+-        write_json(manifest_path, manifest)
+-        print(f"Wrote shard {shard_number}/{len(plan)}: {shard} ({tensor_count} tensors)", flush=True)
+-    require(set(output_map) == expected_keys, "Written tensor keys differ from pruning plan")
+-    config["n_routed_experts"] = args.top_k
+-    config["num_experts_per_layer"] = [len(selections[layer]) for layer in range(layers)]
+-    copy_assets(source, output)
+-    write_json(output / "config.json", config)
+-    metadata = dict(index.get("metadata") or {})
+-    metadata["total_size"] = total_size
+-    write_json(output / "model.safetensors.index.json", {
+-        "metadata": metadata, "weight_map": dict(sorted(output_map.items())),
+-    })
+-    manifest.update(status="complete", completed_utc=utc_now(),
+-                    tensor_count=len(output_map), total_tensor_bytes=total_size,
+-                    num_experts_per_layer=config["num_experts_per_layer"])
+-    write_json(manifest_path, manifest)
+-    print(json.dumps({"status": "complete", "output": str(output),
+-                      "tensor_count": len(output_map), "total_tensor_bytes": total_size}, indent=2), flush=True)
+-
+-
+-def self_test():
+-    kept, ranking = choose_experts([4, 8, 8, 0, 7], 3)
+-    assert kept == [1, 2, 4] and ranking == [1, 2, 4, 0, 3]
+-    assert choose_experts([2, 2, 2, 2], 2)[0] == [0, 1]
+-    mapping = {}
+-    for layer in range(3):
+-        for expert in range(4):
+-            for projection in (1, 2, 3):
+-                mapping[f"model.layers.{layer}.ffn.experts.{expert}.w{projection}.weight"] = "a.safetensors"
+-        for suffix in (("weight",) if layer == 0 else ("weight", "bias")):
+-            mapping[f"model.layers.{layer}.ffn.gate.{suffix}"] = "a.safetensors"
+-    mapping["model.layers.0.ffn.gate.tid2eid"] = "a.safetensors"
+-    mapping["mtp.0.ffn.experts.0.w1.weight"] = "a.safetensors"
+-    selections = {0: [0, 1, 2, 3], 1: [1, 3], 2: [0, 2]}
+-    plan, keys, _ = make_plan(mapping, selections, 3, 4, 1)
+-    remaps = {old: (new, rows) for old, new, rows in plan["a.safetensors"]}
+-    assert len(keys) == len(mapping) - 12
+-    assert remaps["model.layers.1.ffn.experts.3.w2.weight"][0] == "model.layers.1.ffn.experts.1.w2.weight"
+-    assert remaps["model.layers.0.ffn.gate.weight"][1] is None
+-    assert remaps["model.layers.1.ffn.gate.bias"][1] == [1, 3]
+-    assert remaps["mtp.0.ffn.experts.0.w1.weight"] == ("mtp.0.ffn.experts.0.w1.weight", None)
+-    print("Self-test passed: frequency tie order, expert remapping, unchanged hash layers, gate bias rows, and MTP preservation.", flush=True)
+-
+-
+-def main():
+-    parser = argparse.ArgumentParser(description=__doc__)
+-    parser.add_argument("--model", default="/mnt/share/DeepSeek-V4-Flash-Bf16")
+-    parser.add_argument("--frequencies", help="Native expert_frequencies.json with its frequency_manifest.json")
+-    parser.add_argument("--output")
+-    parser.add_argument("--top-k", type=int, default=8)
+-    parser.add_argument("--workers", type=int, default=8, help="Compatibility option; native frequencies are already pooled")
+-    parser.add_argument("--layers", type=int, default=43)
+-    parser.add_argument("--experts", type=int, default=256)
+-    parser.add_argument("--hash-layers", type=int, default=3)
+-    parser.add_argument("--self-test", action="store_true")
+-    args = parser.parse_args()
+-    if args.self_test:
+-        self_test()
+-    else:
+-        require(args.output, "--output is required")
+-        require(args.frequencies, "--frequencies is required; rank TXT logs are unsupported")
+-        require(args.workers > 0, "workers must be positive")
+-        rebuild(args)
+-
+-
+-if __name__ == "__main__":
+-    main()

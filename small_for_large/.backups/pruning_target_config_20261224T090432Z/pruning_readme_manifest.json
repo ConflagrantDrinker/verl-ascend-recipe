@@ -1,0 +1,191 @@
+{
+  "target": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/readme_single_node_20261224T070630Z",
+  "upstream_version": "v0.10.0",
+  "upstream_commit": "769b3e600203af5257caad7b7cdb4588b75e4e2e",
+  "sha256": {
+    "README_zh.md": "591e280b7b4b0d6f438c946ed3c4fab1026c2b35292746306939310b0828f7b1",
+    "script/00_config.sh": "7beee14227de23c6149a090a6c32d30ff5a21c05e8182c83d09f5efadc2ba74b",
+    "script/01_prepare_gsm8k.sh": "6b14d98daadb1d5389645376287f1e56044176b2ed3b31c348f84f7d1eb4569b",
+    "script/02_collect_experts.sh": "13bdd5760943415cdf5ed98f2a0feac15f8c4b69e6f08089e72ee8bffb81f0d3",
+    "script/03_prune_model.sh": "3fa4a323084baa44156ae1b2a23a188e3e6deaaeb8339db488aba7adbaf04d8b",
+    "script/04_test_pruned.sh": "fa7f6b0dbc6c77f3670515a566087894456fae8276b89a465a7f4e0288bf94fd",
+    "util/check_pruning_artifacts.py": "5a7c14c81b4a4d0c3f2bc40acc9218eedc67ae37e5915a554e9788358195bfeb",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "1ce360ce1343828166e0300dc78a8c7e0acafd714739be16288d4c82f915462c",
+    "util/main_generation_server.py": "8ed66b65737d8eb0288abcce48b2cc2331ac5bd3d56bafb929ae8c780299198f",
+    "util/merge_topk_logs.py": "93eda41683b83f18eb0d73a2e5a5b7fa41593183ca86b6070297032f66d7e16e",
+    "util/rebuild_top8.py": "280eafc5077af3e02afb6fd2aab662020ced0020da35fa34be5eb302286fa4a7",
+    "util/README_incremental_generation.md": "7b41921b231b3d0ecdece417333daf27358a624147a9049670e74310cc876c2c",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/incremental_generation_v0.10.0.patch": "d056d8f975b9b1473600373bc29bba45e8e3e0603d631d61569f2341fe63464b",
+    "patches/main_eval_v0.10.0.patch": "67b339eb8503ce0255d1911b0070d7910c8cb56f732f2bf067968c0d0b76bae9",
+    "patches/main_generation_server_v0.10.0.patch": "88a7b24a81cd131a02175fbae4c2fe1e4992aeaef49320ba1878cbb4139d84c5",
+    "util/artifact_manifest.json": "d493f5a898bca19a520832b7641cb5d0455c8650478d41d6e766fbb9fbec519b"
+  },
+  "unchanged_python_entries": [
+    "util/gsm8k.py",
+    "util/main_generation_server.py",
+    "util/main_eval.py"
+  ],
+  "relocated_patches": [
+    "util/patches/incremental_generation_v0.10.0.patch",
+    "util/patches/main_eval_v0.10.0.patch",
+    "util/patches/main_generation_server_v0.10.0.patch"
+  ],
+  "verification": {
+    "behavior_cases_passed": 6,
+    "cases": [
+      "merge_history_excludes_warmup_and_preserves_sources",
+      "merge_missing_malformed_range_symlink_and_output_rejected",
+      "merge_mutation_never_publishes_complete_manifest",
+      "generation_original_ids_full_sha_selection_and_history",
+      "model_structure_missing_shards_and_expert_counts",
+      "shell_flow_cli_forwarding_eval_topk_and_dataset_reuse"
+    ],
+    "bash_syntax": "passed",
+    "python_syntax": "passed",
+    "real_model_inference_tested": false,
+    "dataset_downloaded": false,
+    "sha256": "591e280b7b4b0d6f438c946ed3c4fab1026c2b35292746306939310b0828f7b1",
+    "relocated_patches_apply_check": "passed",
+    "config_split": {
+      "verified_at_utc": "2026-12-24T07:45:16.821208+00:00",
+      "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/config_split_20261224T073707Z",
+      "report": "/tmp/m00955517_config_split.7FtgvA/verification.json",
+      "result": {
+        "status": "passed",
+        "passed": 22,
+        "total": 22,
+        "scope": "bash syntax and mocked Python argv/environment only; no dataset download or model inference",
+        "checks": [
+          {
+            "name": "before:bash-syntax",
+            "passed": true,
+            "detail": []
+          },
+          {
+            "name": "after:bash-syntax",
+            "passed": true,
+            "detail": []
+          },
+          {
+            "name": "defaults:argv:01_prepare_gsm8k.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:argv:02_collect_experts.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:argv:03_prune_model.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:argv:04_test_pruned.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:inference-environment:02_collect_experts.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:inference-environment:04_test_pruned.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:collection-exports-topk",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:test-unsets-topk",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "defaults:prepare-and-prune-do-not-set-npu-environment",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:argv:01_prepare_gsm8k.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:argv:02_collect_experts.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:argv:03_prune_model.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:argv:04_test_pruned.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:inference-environment:02_collect_experts.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:inference-environment:04_test_pruned.sh",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:collection-exports-topk",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "overrides:test-unsets-topk",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "config:source-succeeds",
+            "passed": true,
+            "detail": ""
+          },
+          {
+            "name": "config:exports-common-settings",
+            "passed": true,
+            "detail": null
+          },
+          {
+            "name": "config:no-stage-settings",
+            "passed": true,
+            "detail": []
+          }
+        ]
+      },
+      "real_model_inference_tested": false
+    },
+    "required_environment": {
+      "verified_at_utc": "2026-12-24T08:24:07.748525+00:00",
+      "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/required_config_20261224T082407Z",
+      "status": "passed",
+      "bash_syntax": "passed",
+      "cases": [
+        "SOURCE_MODEL_unset",
+        "SOURCE_MODEL_empty",
+        "RUN_DIR_unset",
+        "RUN_DIR_empty",
+        "required_values_set"
+      ],
+      "real_model_inference_tested": false
+    }
+  }
+}

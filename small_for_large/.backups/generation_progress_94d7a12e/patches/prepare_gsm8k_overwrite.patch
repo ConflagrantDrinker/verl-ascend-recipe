@@ -1,0 +1,30 @@
+--- a/script/01_prepare_gsm8k.sh
++++ b/script/01_prepare_gsm8k.sh
+@@ -17,22 +17,12 @@
+ test -f "$UTIL_DIR/gsm8k.py"
+ mkdir -p "$RUN_DIR" "$DATA_DIR"
+ 
+-# Keep existing Parquet bytes unchanged so checkpoint SHA256 remains valid.
+-if [[ -f "$DATA_DIR/train.parquet" && -f "$DATA_DIR/test.parquet" ]]; then
+-  echo "Reusing existing GSM8K Parquet files: $DATA_DIR"
+-  if [[ -n "$GSM8K_DATASET_PATH" ]]; then
+-    echo "Existing Parquet files take precedence; raw source will not be read: $GSM8K_DATASET_PATH (use a new DATA_DIR to prepare it)."
+-  fi
+-elif [[ -e "$DATA_DIR/train.parquet" || -e "$DATA_DIR/test.parquet" ]]; then
+-  echo "Incomplete GSM8K preparation; use a new DATA_DIR instead of overwriting files." >&2
+-  exit 1
+-else
+-  preprocess_args=(--local_save_dir "$DATA_DIR")
+-  if [[ -n "$GSM8K_DATASET_PATH" ]]; then
+-    preprocess_args+=(--local_dataset_path "$GSM8K_DATASET_PATH")
+-  fi
+-  python3 "$UTIL_DIR/gsm8k.py" "${preprocess_args[@]}"
++# Always preprocess the selected source and overwrite existing Parquet files.
++preprocess_args=(--local_save_dir "$DATA_DIR")
++if [[ -n "$GSM8K_DATASET_PATH" ]]; then
++  preprocess_args+=(--local_dataset_path "$GSM8K_DATASET_PATH")
+ fi
++python3 "$UTIL_DIR/gsm8k.py" "${preprocess_args[@]}"
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" dataset \
+   --data-dir "$DATA_DIR" --model "$SOURCE_MODEL" \

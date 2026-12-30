@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+unset TOPK_SAVE_PATH
+
+# Match the target produced by stage 03.
+export TOP_N="${TOP_N:-32}"
+export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"
+export SMOKE_SELECTION="${SMOKE_SELECTION:-:8}"
+export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}"
+export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_eval}"
+
+# These defaults are independent of the source-model collection process.
+export NPU_COUNT="${NPU_COUNT:-16}"
+export TP_SIZE="${TP_SIZE:-2}"
+export DP_SIZE="${DP_SIZE:-8}"
+export PP_SIZE="${PP_SIZE:-1}"
+export PROMPT_LENGTH="${PROMPT_LENGTH:-512}"
+export RESPONSE_LENGTH="${RESPONSE_LENGTH:-512}"
+export MAX_MODEL_LEN="${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}"
+export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}"
+export MAX_NUM_SEQS="${MAX_NUM_SEQS:-48}"
+export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"
+export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"
+export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"
+export VLLM_PORT="${VLLM_PORT:-8001}"
+export SERVER_START_TIMEOUT="${SERVER_START_TIMEOUT:-1800}"
+export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-pruning-model}"
+export TEMPERATURE="${TEMPERATURE:-1.0}"
+export TOP_P="${TOP_P:-1.0}"
+export SEED="${SEED:-0}"
+
+test -f "$DATA_DIR/test.parquet"
+python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+  --model "$OUTPUT_MODEL" --top-k "$TOP_N"
+stamp="$(date -u +%Y%m%dT%H%M%S_%N)"
+
+# Select against the complete test file; preserve its IDs and full-file SHA256.
+python3 "$UTIL_DIR/main_generation_server.py" \
+  --dataset "$DATA_DIR/test.parquet" \
+  --model "$OUTPUT_MODEL" \
+  --served-model-name "$SERVED_MODEL_NAME" \
+  --npu-count "$NPU_COUNT" \
+  --tensor-parallel-size "$TP_SIZE" \
+  --data-parallel-size "$DP_SIZE" \
+  --pipeline-parallel-size "$PP_SIZE" \
+  --server-port "$VLLM_PORT" \
+  --server-log "$RUN_DIR/vllm_smoke_${stamp}.log" \
+  --server-start-timeout "$SERVER_START_TIMEOUT" \
+  --max-model-len "$MAX_MODEL_LEN" \
+  --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
+  --max-num-seqs "$MAX_NUM_SEQS" \
+  --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" \
+  --output "$SMOKE_RESULTS" \
+  --selection "$SMOKE_SELECTION" \
+  --temperature "$TEMPERATURE" --top-p "$TOP_P" \
+  --max-tokens "$RESPONSE_LENGTH" --seed "$SEED" \
+  2>&1 | tee "$RUN_DIR/smoke_${stamp}.log"
+
+python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+  --dataset "$DATA_DIR/test.parquet" --results "$SMOKE_RESULTS" \
+  --selection "$SMOKE_SELECTION"
+python3 "$UTIL_DIR/main_eval.py" \
+  data.path="$SMOKE_RESULTS" \
+  +data.details_path="$TEST_EVAL_PREFIX.details.jsonl" \
+  +data.summary_path="$TEST_EVAL_PREFIX.summary.json" \
+  2>&1 | tee "$RUN_DIR/smoke_eval_${stamp}.log"

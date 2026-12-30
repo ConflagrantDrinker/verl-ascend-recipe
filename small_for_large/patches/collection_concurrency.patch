@@ -1,0 +1,1745 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -36,7 +36,7 @@
+ 
+ 本例使用上述 vLLM 0.30 的原生 HTTP 接口：[Chat Completions 协议](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L115)定义 `choices[0].routed_experts` 为 base64 NPY，形状为 `(P+G-1, layers, top-k)`；[同文件的请求字段](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L426)支持 `routed_experts_prompt_start=0`；[HTTP 返回实现](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/serving.py#L1077)序列化路由数组。本流程选择显式开启 prefix caching；这不是 vLLM 0.30 路由接口的强制要求。配置限定 PP1，不启用 DCP/PCP。
+ 
+-该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，处理部分 DP/TP/SP 布局，但没有后续 row-restorer 对 MC2/SP 每个 shard 内 padding、ALLGATHER 保留各 DP 的 SP padding 等布局的全部修复。不能将它视为完全未修复，也不能视为与后续 0.35 实现等价。**本流程尚未在该镜像上完成真实 NPU 验证；接口存在、服务启动和数组 shape 合法，均不足以证明专家 ID 与 token 对齐正确。**
++该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，处理部分 DP/TP/SP 布局，但没有后续 row-restorer 对 MC2/SP 每个 shard 内 padding、ALLGATHER 保留各 DP 的 SP padding 等布局的全部修复。不能将它视为完全未修复，也不能视为与后续 0.35 实现等价。**本流程已在该镜像上完成小规模 NPU 生成与路由文件完整性检查，尚未验证 token 与路由行的对齐，也未验证全量裁剪质量；接口存在、服务启动和数组 shape 合法，均不足以证明专家 ID 与 token 对齐正确。**
+ 
+ 采集不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或 `TOPK_SAVE_PATH`。模型运行仍需独立满足：支持前三层 256、后四十层 n 专家的异构布局，正确加载 `gate.bias` 到 `e_score_correction_bias`。这些属于模型适配；[bias 参考补丁](patches/deepseek_v4_gate_bias_reference.patch)不是采集补丁，也不会由脚本自动应用。
+ 
+@@ -104,7 +104,7 @@
+ bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ ```
+ 
+-脚本直接调用 `util/main_generation_server.py`。生成器默认在内部启动 `vllm serve` 子进程，待 `/health` 就绪后逐题请求，结束时清理自身服务。也可直接调用同一个 Python 入口：
++脚本直接调用 `util/main_generation_server.py`。生成器默认在内部启动 `vllm serve` 子进程，待 `/health` 就绪后发起请求，结束时清理自身服务。`02` 通过 `REQUEST_CONCURRENCY` 设置最多同时在途的 HTTP 请求数，默认值为 `32`；每完成并保存一题后补充一个请求，窗口大小有界。该默认值已在本例 16 NPU、TP2/DP8 配置下完成小规模实测，不代表全局最优，其他部署的收益需自行实测；完整数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。可设置 `REQUEST_CONCURRENCY=1` 恢复严格串行。直接调用 Python 时，`--request-concurrency` 默认仍为 `1`；以下显式传入与采集脚本相同的默认值：
+ 
+ ```bash
+ source "$PROJECT_ROOT/script/00_config.sh"
+@@ -119,16 +119,17 @@
+   --tensor-parallel-size 2 --data-parallel-size 8 \
+   --pipeline-parallel-size 1 \
+   --max-model-len 1024 --max-num-seqs 48 \
++  --request-concurrency 32 \
+   --max-num-batched-tokens 1024 --gpu-memory-utilization 0.8 \
+   --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 \
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-生成器自启服务时固定使用本机 `127.0.0.1`，启用 BF16、safetensors、`trust_remote_code`、eager、prefix caching 和 expert parallel；采集模式额外传入 `--enable-return-routed-experts`。`02` 导出的 `VLLM_USE_V2_MODEL_RUNNER=1` 会经 Python 继承给 vLLM 子进程；直接调用 Python 时也须设置该变量，外部服务模式须由服务启动方设置。服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。逐题请求意味着 DP8 不代表同时生成 8 题。设备数须等于 TP×DP×PP，实际通信配置仍须符合所在主机环境。
++生成器自启服务时固定使用本机 `127.0.0.1`，启用 BF16、safetensors、`trust_remote_code`、eager、prefix caching 和 expert parallel；采集模式额外传入 `--enable-return-routed-experts`。`02` 导出的 `VLLM_USE_V2_MODEL_RUNNER=1` 会经 Python 继承给 vLLM 子进程；直接调用 Python 时也须设置该变量，外部服务模式须由服务启动方设置。服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。客户端请求并发由 `REQUEST_CONCURRENCY` 控制，`MAX_NUM_SEQS` 控制引擎调度序列上限，DP8 则表示服务端 8 个 TP2 推理组；三者含义不同。设备数须等于 TP×DP×PP，实际通信配置仍须符合所在主机环境。
+ 
+ 生成器先验证数据集、checkpoint 和已提交路由；没有待生成样例时直接结束，不启动服务。有待生成样例时检查端口空闲，检测服务提前退出和启动超时，再等待 HTTP 就绪。它仅管理自身启动的进程组，正常结束、异常或收到中断信号时清理该组。显式传入 `--server-url http://127.0.0.1:8000` 可连接外部已有服务，此模式不启动或终止服务，调用方须自行保证启动参数满足采集要求。
+ 
+-`main_generation_server.py` 内部启动原生 vLLM 服务，通过 `/v1/chat/completions` 顺序推理，不使用 verl/Ray rollout 或 Hydra 生成参数。每题固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
++`main_generation_server.py` 内部启动原生 vLLM 服务，通过 `/v1/chat/completions` 推理，不使用 verl/Ray rollout 或 Hydra 生成参数。请求按所选原始 ID 的顺序发起；并发大于 1 时，单个写入者按完成顺序逐题保存，因此 JSONL 行序可能与选择顺序不同，记录中的原始 ID 保持不变。每题固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
+ 
+ 默认采集全部 train，temperature/top-p 为 1、max-tokens 为 512、seed 为 0。`PROMPT_LENGTH=512` 用于默认总长度预算，不截断输入；超长请求由服务拒绝，应先统一调整准备检查和采集预算。
+ 
+@@ -138,7 +139,9 @@
+ 2. 将完整 HTTP 响应原子保存为 `$RUN_DIR/routed_experts/id_<id>_<sha256>.json.gz`，文件内保存 ID、数据集 SHA256 和原始响应。
+ 3. 向 `$RUN_DIR/train_responses.jsonl` 追加结果并 `flush/fsync`，保存原始样例、`id`、`dataset_sha256`、`responses: ["唯一答案"]`、生成配置，以及路由文件的绝对路径、SHA256、shape 和 token 数。
+ 
+-先保存响应、再提交 JSONL。提交前失败产生的孤立响应不计入频次。统计只跟随 JSONL 引用，不扫描目录；无需手动清除 dummy-run/warmup 日志，也不合并历史 rank 文本。
++先保存响应、再提交 JSONL；并发不会降低逐题 `fsync` 的提交要求。请求、校验或保存出现异常时停止补位并取消、等待其余在途任务，保留已成功提交的记录，未提交样例续跑时重新生成。提交前失败产生的孤立响应不计入频次。统计只跟随 JSONL 引用，不扫描目录；无需手动清除 dummy-run/warmup 日志，也不合并历史 rank 文本。
++
++仅调整客户端并发，不改变本例的采样参数、prompt/response 长度或总长度预算。固定 seed 也不保证不同并发与动态批处理下回答逐字一致。底层 vLLM-Ascend 0.30 的 token 与专家行对齐限制仍然存在；并发、响应 shape 或文件校验通过不能证明该问题已解决。
+ 
+ 服务就绪后自动显示 `Generating` 进度条，展示完成比例、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。总数是本次选择并排除 checkpoint 已完成记录后的 `pending` 数量，从 0 开始；仅在该题回答、采集模式下的路由及 JSONL 均保存成功后增加完成数，异常退出时保留实际完成数。采集和普通答案生成均无需额外参数；该进度表示样例保存进度，不表示模型加载或 token 生成进度。
+ 
+@@ -150,6 +153,7 @@
+ | `COLLECTION_RESULTS` | `--output` | `$RUN_DIR/train_responses.jsonl`，已有文件自动续跑 |
+ | `RESUME_PATH` | `--resume-path` | `null`，可额外导入另一份 checkpoint |
+ | `ROUTES_DIR` | `--routes-dir` | `$RUN_DIR/routed_experts`，完整响应存放位置 |
++| `REQUEST_CONCURRENCY` | `--request-concurrency` | `02` 默认值 `32`；Python CLI 默认 `1`，设为 `1` 恢复严格串行 |
+ 
+ ```bash
+ # 结果 ID 保持原始行位置 0、3、10。
+@@ -160,6 +164,9 @@
+ 
+ # 重跑原命令即可续跑；不再运行 01。
+ bash "$PROJECT_ROOT/script/02_collect_experts.sh"
++
++# 按相同采样与长度设置恢复严格串行。
++REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ ```
+ 
+ 从另一份 checkpoint 导入后重新选择：
+@@ -171,7 +178,7 @@
+   bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ ```
+ 
+-例如已有 `{4,7}`，本次选择 `[1,3,4,5,8]`，依次只生成 `[1,3,5,8]`，导入的 7 仍保留在结果文件。后续 `03` 须使用相同 `COLLECTION_RESULTS` 和 `COLLECTION_SELECTION`；统计仅计所选集合，每个 ID 一次。
++例如已有 `{4,7}`，本次选择 `[1,3,4,5,8]`，只按 `[1,3,5,8]` 的顺序发起请求，导入的 7 仍保留在结果文件。并发时完成顺序可以不同；续跑按已提交 ID 集合扣除，与 JSONL 行序无关。后续 `03` 须使用相同 `COLLECTION_RESULTS` 和 `COLLECTION_SELECTION`；统计仅计所选集合，每个 ID 一次。
+ 
+ 续跑先检查完整原始数据集的 SHA256、输入内容、模型路径和采样配置，采集模式还检查原生元数据及所有已提交响应文件。数据 SHA 不同、响应丢失/篡改、数组不合法或配置不匹配时，在写入 checkpoint 和发送新请求前报错。单文件的指纹就是其文件 SHA256；重复 `--dataset` 时按参数顺序拼接并计算组合指纹。
+ 
+--- a/script/02_collect_experts.sh
++++ b/script/02_collect_experts.sh
+@@ -19,6 +19,7 @@
+ export MAX_MODEL_LEN="${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}"
+ export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}"
+ export MAX_NUM_SEQS="${MAX_NUM_SEQS:-48}"
++export REQUEST_CONCURRENCY="${REQUEST_CONCURRENCY:-32}"
+ export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"
+ export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"
+ export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"
+@@ -50,6 +51,7 @@
+   --max-model-len "$MAX_MODEL_LEN"
+   --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
+   --max-num-seqs "$MAX_NUM_SEQS"
++  --request-concurrency "$REQUEST_CONCURRENCY"
+   --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION"
+   --output "$COLLECTION_RESULTS"
+   --selection "$COLLECTION_SELECTION"
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -2,7 +2,7 @@
+ 
+ 本文解释 00—04 脚本中每条非空行。表格行号与当前文件物理行号一致；空行只分隔代码。脚本必须在具有兼容 vLLM / vLLM-Ascend 的 Ascend 容器内执行。共享配置与数据预处理保持原有行为；02—04 改为原生 HTTP 路由采集与裁剪。
+ 
+-执行顺序：01 准备 GSM8K → 02 启动原模型服务、逐题保存回答及原生路由 → 03 统计已提交样例并裁剪 → 04 启动裁剪模型并测试。默认是单机 16 个逻辑 NPU、TP2/DP8/EP16/PP1；EP 由 vLLM 在 TP×DP 设备上组成，不再传入旧 verl 的 EP_SIZE。客户端逐题提交请求，并不同时发送 8 题。
++执行顺序：01 准备 GSM8K → 02 启动原模型服务、逐题保存回答及原生路由 → 03 统计已提交样例并裁剪 → 04 启动裁剪模型并测试。默认是单机 16 个逻辑 NPU、TP2/DP8/EP16/PP1；EP 由 vLLM 在 TP×DP 设备上组成，不再传入旧 verl 的 EP_SIZE。`02` 的客户端并发由 `REQUEST_CONCURRENCY` 控制，默认值为 `32`；DP8 不是 HTTP 请求数。Python CLI 的 `--request-concurrency` 默认 `1`，`04` 仍使用该默认值。
+ 
+ SOURCE_MODEL 和 RUN_DIR 必须在父 Shell 中导出且非空；DATA_DIR 默认 RUN_DIR/data。00 只设置共用路径，阶段参数留在各自脚本。不同阶段通过 bash 启动时，内部 export 不会传回父 Shell；需要跨阶段共享的 COLLECTION_RESULTS、COLLECTION_SELECTION、TOP_N、OUTPUT_MODEL 请先在外层导出。
+ 
+@@ -80,7 +80,9 @@
+ 
+ ## 02_collect_experts.sh
+ 
+-本阶段由 main_generation_server.py 完成数据集与断点校验、启动原模型 vLLM 服务、等待就绪、逐题采集和退出清理。当前镜像的原生路由采集要求 V2 Model Runner，本脚本固定导出 `VLLM_USE_V2_MODEL_RUNNER=1`，Python 及其 vLLM 子进程会继承该设置。没有待生成样例时跳过服务启动。采集结束并停止本次服务后，继续离线检查产物和统计准确率。
++本阶段由 main_generation_server.py 完成数据集与断点校验、启动原模型 vLLM 服务、等待就绪、采集和退出清理。当前镜像的原生路由采集要求 V2 Model Runner，本脚本固定导出 `VLLM_USE_V2_MODEL_RUNNER=1`，Python 及其 vLLM 子进程会继承该设置。没有待生成样例时跳过服务启动。采集结束并停止本次服务后，继续离线检查产物和统计准确率。
++
++`REQUEST_CONCURRENCY` 默认值为 `32`，已在本例 16 NPU、TP2/DP8 配置下完成小规模实测，不代表全局最优；其他部署的收益需自行实测，完整数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。设置 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/02_collect_experts.sh"` 可恢复严格串行。请求按所选原始 ID 顺序发起，维持有界窗口，完成并保存一题后补位；并发大于 1 时，由单个写入者按完成顺序逐题先保存路由、再追加 JSONL 并 `fsync`，最后更新进度。JSONL 行序可以不同于选择顺序，原始 ID 不变，续跑仍按已提交 ID 集合跳过。请求、校验或保存失败时停止补位，取消并等待其余在途任务，保留已提交记录，未提交样例可续跑重做。采样与长度设置保持原值；并发与文件校验通过不证明底层 token 与专家行对齐已解决。
+ 
+ | 行号 | 原始行 | 说明 |
+ | --- | --- | --- |
+@@ -102,60 +104,62 @@
+ | 18 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+ | 19 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+ | 20 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 21 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 22 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 23 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 24 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 25 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 26 | <code>export VLLM_ENGINE_READY_TIMEOUT_S=&quot;${VLLM_ENGINE_READY_TIMEOUT_S:-1800}&quot;</code> | 设置 vLLM 内部等待引擎就绪的超时，默认 1800 秒；通过环境变量传给 Python 及其 vLLM 子进程；非空外层值优先。 |
+-| 27 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-2400}&quot;</code> | 设置 Python 外层等待 HTTP 服务就绪的超时，默认 2400 秒；与 vLLM 内部引擎等待的 1800 秒超时分别生效；非空外层值优先。 |
+-| 28 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 29 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 30 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 31 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 33 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 34 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 35 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
+-| 36 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 38 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
+-| 39 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
+-| 40 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 41 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
+-| 42 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 43 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+-| 44 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 45 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
+-| 46 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+-| 47 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 48 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+-| 49 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+-| 50 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+-| 51 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+-| 52 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
+-| 53 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+-| 54 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
+-| 55 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 56 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
+-| 57 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
+-| 58 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
+-| 59 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
+-| 60 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
+-| 61 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
+-| 62 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
+-| 63 | <code>)</code> | 结束参数数组。 |
+-| 64 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
+-| 65 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
+-| 66 | <code>fi</code> | 结束条件分支。 |
+-| 67 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
+-| 68 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 70 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
+-| 71 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
+-| 72 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
+-| 73 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 74 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 75 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 76 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 77 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 21 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48；客户端实际在途请求由 REQUEST_CONCURRENCY 控制，二者含义不同；非空外层值优先。 |
++| 22 | <code>export REQUEST_CONCURRENCY=&quot;${REQUEST_CONCURRENCY:-32}&quot;</code> | 设置客户端最大在途 HTTP 请求数，默认 32；非空外层值优先，设为 1 恢复严格串行。窗口包含生成中及等待单个写入者保存的响应，不会为全部样例一次创建任务。 |
++| 23 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 24 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 25 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 26 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 27 | <code>export VLLM_ENGINE_READY_TIMEOUT_S=&quot;${VLLM_ENGINE_READY_TIMEOUT_S:-1800}&quot;</code> | 设置 vLLM 内部等待引擎就绪的超时，默认 1800 秒；通过环境变量传给 Python 及其 vLLM 子进程；非空外层值优先。 |
++| 28 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-2400}&quot;</code> | 设置 Python 外层等待 HTTP 服务就绪的超时，默认 2400 秒；与 vLLM 内部引擎等待的 1800 秒超时分别生效；非空外层值优先。 |
++| 29 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 30 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 31 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 32 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 34 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 35 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 36 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
++| 37 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 39 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
++| 40 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
++| 41 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 42 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
++| 43 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 44 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 45 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 46 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理组；实际 HTTP 请求并发由 REQUEST_CONCURRENCY 控制。 |
++| 47 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 48 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 49 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 50 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 51 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 52 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 53 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48；客户端请求并发由单独的 --request-concurrency 控制。 |
++| 54 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，02 默认传入 32。按选择顺序发起、按完成顺序逐题保存，与服务端调度上限和 DP 数不同。 |
++| 55 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 56 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
++| 57 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 58 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
++| 59 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
++| 60 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
++| 61 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
++| 62 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
++| 63 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
++| 64 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
++| 65 | <code>)</code> | 结束参数数组。 |
++| 66 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
++| 67 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
++| 68 | <code>fi</code> | 结束条件分支。 |
++| 69 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，按所选 ID 顺序发起 n=1 非流式请求，以有界窗口持续补位；单个写入者按完成顺序先保存路由，再逐题 fsync 提交 JSONL 并更新进度。失败保留已提交结果，取消并等待在途任务，再清理自有服务。 |
++| 70 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 72 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
++| 73 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
++| 74 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
++| 75 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 76 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 77 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 78 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 79 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ 
+ ## 03_prune_model.sh
+ 
+--- a/util/main_generation_server.py
++++ b/util/main_generation_server.py
+@@ -11,7 +11,7 @@
+ # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+-"""Sequential, resumable generation through the native vLLM HTTP API.
++"""Resumable, bounded-concurrency generation through the native vLLM HTTP API.
+ 
+ Upstream commit: 769b3e600203af5257caad7b7cdb4588b75e4e2e.
+ The checkpoint is an append-only JSONL file. Each result has its original
+@@ -20,6 +20,8 @@
+ references an immutable raw HTTP response containing the native base64 NPY
+ expert IDs. By default this entry point starts and stops its own vLLM HTTP
+ service. Pass --server-url only to use an independently managed service.
++The default request concurrency is one. With a higher concurrency, requests
++start in selection order and results are committed in completion order.
+ """
+ 
+ import argparse
+@@ -44,7 +46,7 @@
+ import urllib.request
+ import warnings
+ from collections.abc import Mapping
+-from contextlib import contextmanager
++from contextlib import AsyncExitStack, contextmanager
+ from pathlib import Path
+ 
+ from tqdm import tqdm
+@@ -754,65 +756,132 @@
+     return routes
+ 
+ 
+-async def submit_request(server_address, **request):
+-    import aiohttp
+-
+-    timeout = aiohttp.ClientTimeout(total=None)
+-    async with aiohttp.ClientSession(timeout=timeout) as session:
+-        async with session.post(
+-            f"{server_address.rstrip('/')}/v1/chat/completions",
+-            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+-            json=request,
+-        ) as response:
+-            response.raise_for_status()
+-            result = await response.json()
++async def submit_request(server_address, *, session=None, **request):
++    if session is None:
++        import aiohttp
++
++        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as owned_session:
++            return await submit_request(server_address, session=owned_session, **request)
++    async with session.post(
++        f"{server_address.rstrip('/')}/v1/chat/completions",
++        headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
++        json=request,
++    ) as response:
++        response.raise_for_status()
++        result = await response.json()
+     response_text(result)
+     return result
+ 
+ 
+-async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+-                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+-                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+-                              experts_per_token=6, hash_layers=3):
+-    """One in-flight sample. Persist each success BEFORE submitting the next."""
++async def generate_samples(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
++                           request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
++                           capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
++                           experts_per_token=6, hash_layers=3, request_concurrency=1):
++    """Keep a bounded request window and durably commit each completed sample.
++
++    Requests start in the supplied row order. A single writer commits their
++    results in completion order, so a slow early sample cannot block refill.
++    The default of one preserves the historical sequential behavior. A failed
++    request stops refill; every owned task is cancelled and awaited on exit.
++    """
+     if not server_addresses:
+         raise ValueError("No generation servers are available")
++    if (isinstance(request_concurrency, bool) or not isinstance(request_concurrency, int)
++            or request_concurrency < 1):
++        raise ValueError("request_concurrency must be a positive integer")
++    if capture_routed_experts and routes_dir is None:
++        raise ValueError("--routes-dir is required when collecting native routed experts")
+     validate_dataset_sha256([], dataset_sha256)
+-    request_fn = submit_request if request_fn is None else request_fn
+-    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+-        for index, row in enumerate(rows):
+-            progress.set_postfix(id=row["id"])
++
++    async with AsyncExitStack() as stack:
++        if request_fn is None:
++            import aiohttp
++
++            session = await stack.enter_async_context(aiohttp.ClientSession(
++                timeout=aiohttp.ClientTimeout(total=None),
++                connector=aiohttp.TCPConnector(limit=request_concurrency),
++            ))
++
++            async def request_fn(address, **request):
++                return await submit_request(address, session=session, **request)
++
++        completed = asyncio.Queue(maxsize=request_concurrency)
++        in_flight = set()
++        remaining = iter(enumerate(rows))
++        request_failed = False
++
++        async def request_one(index, row):
++            nonlocal request_failed
+             request = dict(sampling_params)
+             request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+             if capture_routed_experts:
+                 request["routed_experts_prompt_start"] = 0
+-            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-            record = dict(row)
+-            record["dataset_sha256"] = dataset_sha256
+-            record["responses"] = [response_text(response)]
+-            record["_generation"] = {
+-                "upstream_commit": UPSTREAM_COMMIT,
+-                "input_sha256": input_digest(row),
+-                "model_path": str(model_path),
+-                "sampling": sampling_params,
+-                "backend": "vllm-http",
+-                "served_model_name": served_model_name,
+-                "capture_routed_experts": capture_routed_experts,
+-            }
+-            if capture_routed_experts:
+-                if routes_dir is None:
+-                    raise ValueError("--routes-dir is required when collecting native routed experts")
+-                record["_generation"]["routing"] = {
+-                    "layers": layers, "experts": experts,
+-                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+-                }
+-                record["routed_experts_artifact"] = save_routed_artifact(
+-                    routes_dir, row["id"], dataset_sha256, response,
+-                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-                )
+-            checkpoint.append(record)
+-            # Advance only after the result (and any routing artifact) is durable.
+-            progress.update(1)
++            try:
++                response = await request_fn(server_addresses[index % len(server_addresses)], **request)
++                return row, response
++            except BaseException:
++                # A failed task may be queued behind earlier successes. Stop
++                # submitting new work as soon as the request itself fails.
++                request_failed = True
++                raise
++
++        def refill_one():
++            if request_failed:
++                return
++            item = next(remaining, None)
++            if item is None:
++                return
++            task = asyncio.create_task(request_one(*item))
++            in_flight.add(task)
++            # At most request_concurrency tasks exist, including completed
++            # responses waiting for the single durable writer below.
++            task.add_done_callback(completed.put_nowait)
++
++        with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
++            try:
++                for _ in range(min(request_concurrency, len(rows))):
++                    refill_one()
++                while in_flight:
++                    task = await completed.get()
++                    in_flight.remove(task)
++                    row, response = task.result()
++                    progress.set_postfix(id=row["id"], in_flight=len(in_flight))
++                    record = dict(row)
++                    record["dataset_sha256"] = dataset_sha256
++                    record["responses"] = [response_text(response)]
++                    record["_generation"] = {
++                        "upstream_commit": UPSTREAM_COMMIT,
++                        "input_sha256": input_digest(row),
++                        "model_path": str(model_path),
++                        "sampling": sampling_params,
++                        "backend": "vllm-http",
++                        "served_model_name": served_model_name,
++                        "capture_routed_experts": capture_routed_experts,
++                    }
++                    if capture_routed_experts:
++                        record["_generation"]["routing"] = {
++                            "layers": layers, "experts": experts,
++                            "experts_per_token": experts_per_token, "hash_layers": hash_layers,
++                        }
++                        record["routed_experts_artifact"] = save_routed_artifact(
++                            routes_dir, row["id"], dataset_sha256, response,
++                            layers=layers, experts=experts, experts_per_token=experts_per_token,
++                            hash_layers=hash_layers,
++                        )
++                    checkpoint.append(record)
++                    # Advance/refill only after routing and JSONL are durable.
++                    progress.update(1)
++                    refill_one()
++            finally:
++                for task in in_flight:
++                    task.cancel()
++                if in_flight:
++                    await asyncio.gather(*in_flight, return_exceptions=True)
++
++
++# Preserve the historical helper imported by downstream scripts and tests.
++# Its default remains one request; new callers should use generate_samples.
++generate_sequential = generate_samples
+ 
+ 
+ def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",
+@@ -916,13 +985,14 @@
+         # No service is launched until dataset/checkpoint validation succeeds
+         # and there is pending work. External mode never owns a service.
+         with generation_server(args, model_path) as server_url:
+-            asyncio.run(generate_sequential(
++            asyncio.run(generate_samples(
+                 [server_url], model_path, sampling_params, pending, checkpoint,
+                 args.prompt_key, dataset_sha256=dataset_sha256,
+                 served_model_name=args.served_model_name,
+                 capture_routed_experts=args.capture_routed_experts,
+                 routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+                 experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
++                request_concurrency=getattr(args, "request_concurrency", 1),
+             ))
+     print(f"Generation complete. Results: {output_path}", flush=True)
+ 
+@@ -955,6 +1025,8 @@
+     parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
+     parser.add_argument("--max-num-seqs", type=int, default=48)
+     parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
++    parser.add_argument("--request-concurrency", type=int, default=1,
++                        help="Maximum in-flight HTTP samples; >1 commits results in completion order")
+     parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+     parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+     parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -979,6 +1051,8 @@
+         parser.error("--server-url must begin with http:// or https://")
+     if args.capture_routed_experts and not args.routes_dir:
+         parser.error("--routes-dir is required with --capture-routed-experts")
++    if args.request_concurrency < 1:
++        parser.error("--request-concurrency must be positive")
+     if args.layers < 1 or args.experts < 1 or not 1 <= args.experts_per_token <= args.experts:
+         parser.error("routing dimensions must be positive and experts-per-token <= experts")
+     if not 0 <= args.hash_layers <= args.layers:
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -30,7 +30,7 @@
+ 
+ 原生采集使用该 vLLM 0.30 的 [Chat Completions 协议](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L115)和[HTTP 返回实现](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/serving.py#L1077)：非流式返回 base64 NPY，`routed_experts_prompt_start=0` 返回完整 prompt 路由，shape 为 `(P+G-1, layers, top-k)`。本流程选择开启 prefix caching，并使用 PP1、DCP1、PCP1；prefix caching 不是 0.30 路由接口的强制要求。
+ 
+-该 vllm-ascend 已有[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，包含部分布局修复，但未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，与后续 0.35 实现不等价。本流程尚未进行该镜像上的真实 NPU 验证；开关存在、接口返回和 shape 合法不能证明 token 对齐。后端未返回合法路由时工具停止，不降级到 TXT，也不另打旧 TXT 或私有采集补丁。
++该 vllm-ascend 已有[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，包含部分布局修复，但未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，与后续 0.35 实现不等价。本流程已在该镜像上完成小规模 NPU 生成与路由文件完整性检查，尚未验证 token 与路由行的对齐，也未验证全量裁剪质量；开关存在、接口返回和 shape 合法不能证明 token 对齐。后端未返回合法路由时工具停止，不降级到 TXT，也不另打旧 TXT 或私有采集补丁。
+ 
+ ```bash
+ export PROJECT_ROOT=/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large
+@@ -97,7 +97,7 @@
+ 
+ ### 功能与调用
+ 
+-生成器默认根据 `--model` 在内部启动 `vllm serve` 子进程，等待 HTTP `/health` 就绪后逐题推理，并在返回前清理自身启动的服务进程组。配套 `02_collect_experts.sh` 只向该 Python 入口传参并运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
++生成器默认根据 `--model` 在内部启动 `vllm serve` 子进程，等待 HTTP `/health` 就绪后推理，并在返回前清理自身启动的服务进程组。`--request-concurrency` 控制有界 HTTP 请求窗口，Python CLI 默认 `1`，保持历史严格串行；配套 `02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 传入默认值 `32`，可设为 `1` 恢复严格串行。该默认值已在本例 16 NPU、TP2/DP8 配置下完成小规模实测，不代表全局最优；其他部署的收益需自行实测，完整数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。脚本运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
+ 
+ ```bash
+ export VLLM_USE_V2_MODEL_RUNNER=1
+@@ -108,6 +108,7 @@
+   --npu-count 16 --tensor-parallel-size 2 --data-parallel-size 8 \
+   --pipeline-parallel-size 1 --max-model-len 1024 \
+   --max-num-batched-tokens 1024 --max-num-seqs 48 \
++  --request-concurrency 32 \
+   --gpu-memory-utilization 0.8 \
+   --output "$RUN_DIR/train_responses.jsonl" --selection null \
+   --capture-routed-experts --routes-dir "$RUN_DIR/routed_experts" \
+@@ -124,6 +125,7 @@
+ | `--output` | 必填 | 增量 JSONL，已有文件自动续跑 |
+ | `--selection` | `null` | 原始位置切片或列表 |
+ | `--resume-path` | 可选 | 导入既有结果及其绝对 artifact 引用 |
++| `--request-concurrency` | `1`；`02` 默认值 `32` | 最大在途 HTTP 请求数；大于 1 时按完成顺序逐题提交，`REQUEST_CONCURRENCY=1` 恢复脚本严格串行 |
+ | `--capture-routed-experts` | 默认关闭 | 保存原生路由，严格检查采集续跑 |
+ | `--routes-dir` | 采集时必填 | 原始 HTTP gzip JSON 归档目录 |
+ | `--temperature / --top-p` | `1.0 / 1.0` | 采样参数 |
+@@ -148,7 +150,9 @@
+ 
+ 若需连接已经运行的服务，显式传入 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 与该服务一致。此模式不负责外部服务的启动、停止或命令行参数，调用方须自行保证原生路由返回，并按本流程选择启用 prefix caching 等选项。
+ 
+-每题固定 `n=1, stream=false`，只允许一个请求在途。唯一回答追加并 `flush + fsync` 后才开始下一题。设置 seed 不保证跨后端、拓扑和版本的逐位一致性。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`。
++每题固定 `n=1, stream=false`。请求按所选 ID 的顺序发起，最多保留 `--request-concurrency` 个请求或待提交响应；每保存一题再补充一个请求，HTTP session 与连接池在整次生成中复用。并发大于 1 时，由单个写入者按完成顺序先保存并验证路由，再追加 JSONL、`flush + fsync`，之后更新进度。默认并发为 1 时，保存当前题后才请求下一题。`--max-num-seqs` 是引擎调度上限，不能代替客户端请求并发。
++
++请求、路由校验或持久化失败时停止补位，取消并等待所有自有在途任务；已成功提交的结果保留，未提交题目可在续跑中重做。并发设置不改变采样参数、输出或总长度上限。设置 seed 不保证不同批处理、并发、后端、拓扑和版本的逐位一致性，也不能据此证明底层专家行与 token 对齐。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`；`04` 未传并发参数，仍使用 CLI 默认 1。
+ 
+ 服务就绪后自动显示 `Generating` 进度条，包含百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。分母是本次排除 checkpoint 已完成记录后的 `pending` 数量，从 0 开始；回答、可选路由和 JSONL 保存成功后才计为完成，异常退出时进度条保留实际完成数。采集与普通答案生成共用，无需新增参数；模型加载和单题 token 生成不计入该进度。
+ 
+@@ -156,7 +160,7 @@
+ 
+ 结果 `id` 为输入拼接后、选择前的原始位置，选择 `[0,3,10]` 保存的仍为 0、3、10，输入文件不改。`dataset_sha256` 覆盖选择前全部文件；单文件等于原始字节 SHA256，多文件是有序 hash/size 清单的规范 JSON 摘要。选择改变不改变指纹，重写 Parquet 可能改变指纹。
+ 
+-再次执行同一命令跳过完成 ID；也可加 `--resume-path /path/old.jsonl`。先选择，再排除已完成。例如旧结果含 `{4,7}`、选择 `[1,3,4,5,8]`，依次生成 `[1,3,5,8]`，导入的 ID7 仍保留。
++再次执行同一命令跳过完成 ID；也可加 `--resume-path /path/old.jsonl`。先选择，再按已提交 ID 集合排除完成记录，与 JSONL 行序无关。例如旧结果含 `{4,7}`、选择 `[1,3,4,5,8]`，按 `[1,3,5,8]` 的顺序发起请求，导入的 ID7 仍保留。并发时按完成顺序保存，原始 ID 不变。
+ 
+ 续跑检查全部现有/导入记录的文件指纹、ID、回答，以及 `_generation` 中的输入摘要、模型路径和采样参数。原生采集进一步要求后端 `vllm-http`、采集开关、服务模型别名与 routing dimensions 一致，且每条 artifact 可验证。旧无 route 的 TXT checkpoint 不能继续原生采集，不要补填元数据绕过，应使用新目录重采。
+ 
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -20,7 +20,7 @@
+ 
+ 生成器自启服务时选择开启 prefix caching，使用 PP1、DCP1、PCP1；prefix caching 不是 vLLM 0.30 路由接口的强制要求。服务参数见 [上级 README](../README_zh.md)、[工具说明](README_zh.md) 和 `script/02_collect_experts.sh`。显式连接外部服务时，调用方须自行保证本流程的启动选项。
+ 
+-该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，并非完全没有布局修复；但它未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，不能视为与后续 0.35 等价。本流程未在该镜像上完成真实 NPU 验证，开关存在、接口返回和 shape 合法均不足以证明专家 ID 与 token 对齐。
++该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，并非完全没有布局修复；但它未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，不能视为与后续 0.35 等价。本流程已在该镜像上完成小规模 NPU 生成与路由文件完整性检查，尚未验证 token 与路由行的对齐，也未验证全量裁剪质量；开关存在、接口返回和 shape 合法均不足以证明专家 ID 与 token 对齐。
+ 
+ 本方案不安装 TXT 路由采集补丁，不使用私有 `capture_patch.py`，不依赖 `TOPK_SAVE_PATH`。启动和 warmup 不属于某条已提交题目的响应，因此不被频次工具扫描，无须清除或合并 warmup TXT。
+ 
+@@ -66,7 +66,9 @@
+ 
+ 若需使用已经运行的服务，显式增加 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 对应实际服务。此模式不启动或终止外部服务。模型路径记录不能证明外部服务实际加载的权重内容，也不是权重内容 hash。服务要求 API key 时设置 `VLLM_API_KEY`；默认请求头使用 `token-abc123`。
+ 
+-每条请求固定 `n=1, stream=false`，同时只提交一道题。回答和路由校验成功后先保存原始响应 artifact，再追加结果 JSONL，`flush + fsync` 后才请求下一题。该设计优先保证提交边界，不以并发吞吐为目标。裁剪模型仅做答案测试时，省略 `--capture-routed-experts`、`--routes-dir` 及路由维度参数即可。
++每条请求固定 `n=1, stream=false`。Python CLI 的 `--request-concurrency` 默认 `1`，保存并 `fsync` 当前题后才请求下一题，保持严格串行。`02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 传入默认值 `32`；该默认值已在本例 16 NPU、TP2/DP8 配置下完成小规模实测，不代表全局最优，其他部署的收益需自行实测，完整数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/02_collect_experts.sh"` 恢复严格串行。客户端复用 HTTP session，按所选 ID 顺序发起请求，维持有界窗口，每提交一题后补位；并发大于 1 时，单个写入者按完成顺序先校验并保存原始响应 artifact，再追加结果 JSONL、`flush + fsync`，最后推进进度。结果行序可以不同于选择顺序，原始 ID 不变。
++
++请求、路由校验或保存失败时停止补位，取消并等待全部自有在途任务，保留已提交记录；未提交样例续跑重做。此次并发调整不改变采样参数或长度限制。固定 seed 不保证不同并发和批处理下回答逐字相同，路由 shape 与文件检查也不证明底层 token/专家行对齐。裁剪模型仅做答案测试时，省略 `--capture-routed-experts`、`--routes-dir` 及路由维度参数即可；`04` 未显式传入请求并发，仍为 CLI 默认 1。
+ 
+ 服务就绪后默认显示 `Generating` 进度条，展示百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。总数等于此次选择并排除 checkpoint 已完成 ID 后的 `pending` 数量，从 0 开始；只有回答、可选路由和 JSONL 保存成功后才推进，异常退出会关闭进度条并保留实际完成数。此显示同时用于采集和普通答案生成，无需额外参数，不表示模型加载或逐 token 生成的进度。
+ 
+@@ -163,7 +165,7 @@
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-先选择原数据位置，再去除完成 ID。例如旧结果有 `{4,7}`，选择 `[1,3,4,5,8]`，仅按顺序生成 `[1,3,5,8]`。导入结果的 ID7 仍保留，文件行顺序可能不同于 ID 升序。
++先选择原数据位置，再去除已提交 ID 集合中的完成记录。例如旧结果有 `{4,7}`，选择 `[1,3,4,5,8]`，仅按 `[1,3,5,8]` 的顺序发起请求。导入结果的 ID7 仍保留；并发时按完成顺序保存，文件行序不影响续跑选择，也不一定是 ID 升序。
+ 
+ 继续前检查已有与导入文件的全部记录，要求合法且一致的 `dataset_sha256`，与当前输入指纹相同；有 `_generation` 时还检查输入摘要、模型路径和采样参数。采集模式还要求后端、采集开关、模型别名、routing dimensions 匹配，并逐条核验 artifact。旧 TXT 流程无请求级 route 的 checkpoint 不能用于原生采集续跑，应在新目录重新采集，不能补填字段绕过。
+ 
+--- /dev/null
++++ b/tests/test_generation_concurrency.py
+@@ -0,0 +1,347 @@
++"""Bounded HTTP dispatch, durable commit and failure cleanup; no model runs.
++
++Run with: python3 -m unittest discover -s tests -p 'test_*generation*.py' -v
++These CPU fixtures verify client orchestration, not Ascend routed-token alignment.
++"""
++
++import asyncio
++import importlib.util
++import tempfile
++import types
++import unittest
++from pathlib import Path
++from unittest import mock
++
++
++FIXTURES_SPEC = importlib.util.spec_from_file_location(
++    "native_generation_fixtures", Path(__file__).with_name("test_native_generation.py")
++)
++fixtures = importlib.util.module_from_spec(FIXTURES_SPEC)
++FIXTURES_SPEC.loader.exec_module(fixtures)
++generation = fixtures.generation
++SHA, DIMS, SAMPLING = fixtures.SHA, fixtures.DIMS, fixtures.SAMPLING
++row, response = fixtures.row, fixtures.response
++
++
++class RecordingCheckpoint:
++    def __init__(self):
++        self.records = []
++        self.committed = asyncio.Queue()
++
++    def append(self, record):
++        # This also proves the raw artifact is present and valid BEFORE JSONL.
++        generation.validate_routed_artifact(record, **DIMS)
++        self.records.append(record)
++        self.committed.put_nowait(record["id"])
++
++
++class ConcurrencyTests(unittest.IsolatedAsyncioTestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.root = Path(self.temp.name)
++        self.progress = mock.MagicMock()
++        self.progress_context = mock.patch.object(generation, "tqdm")
++        self.progress_context.start().return_value.__enter__.return_value = self.progress
++
++    def tearDown(self):
++        self.progress_context.stop()
++        self.temp.cleanup()
++
++    async def take(self, queue):
++        return await asyncio.wait_for(queue.get(), timeout=3)
++
++    async def generate(self, rows, request_fn, checkpoint, concurrency=1):
++        await generation.generate_samples(
++            ["http://test"], "/model", SAMPLING, rows, checkpoint,
++            request_fn=request_fn, dataset_sha256=SHA,
++            capture_routed_experts=True, routes_dir=self.root / "routes",
++            request_concurrency=concurrency, **DIMS,
++        )
++
++    async def test_default_retains_sequential_commit_before_next_request(self):
++        checkpoint = RecordingCheckpoint()
++        trace = []
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            trace.append(sample_id)
++            self.assertEqual(len(checkpoint.records), len(trace) - 1)
++            await asyncio.sleep(0)
++            return response()
++
++        await self.generate([row(9), row(3), row(8)], fake, checkpoint)
++        self.assertEqual(trace, [9, 3, 8])
++        self.assertEqual([record["id"] for record in checkpoint.records], trace)
++        self.assertEqual(self.progress.update.call_count, 3)
++
++    async def test_bounded_overlap_refills_and_commits_completion_order(self):
++        checkpoint = RecordingCheckpoint()
++        selected = [9, 3, 8, 1, 7]
++        released = {sample_id: asyncio.Event() for sample_id in selected}
++        started = asyncio.Queue()
++        requests = []
++        active = 0
++        max_active = 0
++
++        async def fake(address, **request):
++            nonlocal active, max_active
++            sample_id = int(request["messages"][0]["content"])
++            active += 1
++            max_active = max(active, max_active)
++            requests.append(request)
++            started.put_nowait(sample_id)
++            try:
++                await released[sample_id].wait()
++                return response()
++            finally:
++                active -= 1
++
++        task = asyncio.create_task(self.generate(
++            [row(sample_id) for sample_id in selected], fake, checkpoint, concurrency=2
++        ))
++        try:
++            self.assertEqual([await self.take(started), await self.take(started)], [9, 3])
++            self.assertTrue(started.empty())  # The client did not enqueue all rows.
++            released[3].set()
++            self.assertEqual(await self.take(checkpoint.committed), 3)
++            self.assertEqual(await self.take(started), 8)  # Slow ID 9 does not block refill.
++            released[8].set()
++            self.assertEqual(await self.take(checkpoint.committed), 8)
++            self.assertEqual(await self.take(started), 1)
++            released[9].set()
++            self.assertEqual(await self.take(checkpoint.committed), 9)
++            self.assertEqual(await self.take(started), 7)
++            released[1].set()
++            self.assertEqual(await self.take(checkpoint.committed), 1)
++            released[7].set()
++            await asyncio.wait_for(task, timeout=3)
++        finally:
++            if not task.done():
++                task.cancel()
++                await asyncio.gather(task, return_exceptions=True)
++        self.assertEqual(max_active, 2)
++        self.assertEqual(active, 0)
++        self.assertEqual([int(item["messages"][0]["content"]) for item in requests], selected)
++        self.assertEqual([record["id"] for record in checkpoint.records], [3, 8, 9, 1, 7])
++        self.assertTrue(all(item["n"] == 1 and item["stream"] is False for item in requests))
++        self.assertTrue(all(item["routed_experts_prompt_start"] == 0 for item in requests))
++        self.assertEqual(self.progress.update.call_count, 5)
++
++    async def test_request_failure_stops_refill_and_awaits_cancelled_requests(self):
++        started = asyncio.Queue()
++        released = {sample_id: asyncio.Event() for sample_id in range(5)}
++        running, cancelled, calls = set(), set(), []
++        path = self.root / "results.jsonl"
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            calls.append(sample_id)
++            running.add(sample_id)
++            started.put_nowait(sample_id)
++            try:
++                await released[sample_id].wait()
++                if sample_id == 1:
++                    raise RuntimeError("connection interrupted")
++                return response()
++            except asyncio.CancelledError:
++                cancelled.add(sample_id)
++                raise
++            finally:
++                running.remove(sample_id)
++
++        with generation.JsonlCheckpoint(path, dataset_sha256=SHA) as checkpoint:
++            task = asyncio.create_task(self.generate(
++                [row(sample_id) for sample_id in range(5)], fake, checkpoint, concurrency=3
++            ))
++            try:
++                self.assertEqual([await self.take(started) for _ in range(3)], [0, 1, 2])
++                released[0].set()
++                self.assertEqual(await self.take(started), 3)  # ID 0 committed, one slot refilled.
++                self.assertEqual(checkpoint.ids, {0})
++                released[1].set()
++                with self.assertRaisesRegex(RuntimeError, "interrupted"):
++                    await asyncio.wait_for(task, timeout=3)
++                self.assertEqual(running, set())  # Cleanup completed before checkpoint closes.
++            finally:
++                if not task.done():
++                    task.cancel()
++                    await asyncio.gather(task, return_exceptions=True)
++        self.assertEqual(calls, [0, 1, 2, 3])
++        self.assertEqual(cancelled, {2, 3})
++        records = generation.read_results(path)
++        self.assertEqual([record["id"] for record in records], [0])
++        generation.validate_routed_artifact(records[0], **DIMS)
++        self.assertEqual(self.progress.update.call_count, 1)
++
++    async def test_invalid_routing_cancels_other_request_without_commit_or_progress(self):
++        both_started = asyncio.Event()
++        cancelled = set()
++        started = []
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            started.append(sample_id)
++            if len(started) == 2:
++                both_started.set()
++            try:
++                await both_started.wait()
++                if sample_id == 0:
++                    bad = response()
++                    del bad["choices"][0]["routed_experts"]
++                    return bad
++                await asyncio.Future()
++            except asyncio.CancelledError:
++                cancelled.add(sample_id)
++                raise
++
++        checkpoint = RecordingCheckpoint()
++        with self.assertRaisesRegex(ValueError, "routed_experts"):
++            await asyncio.wait_for(self.generate(
++                [row(0), row(1), row(2)], fake, checkpoint, concurrency=2
++            ), timeout=3)
++        self.assertEqual(started, [0, 1])
++        self.assertEqual(cancelled, {1})
++        self.assertEqual(checkpoint.records, [])
++        self.progress.update.assert_not_called()
++
++    async def test_checkpoint_failure_does_not_update_progress_and_awaits_cleanup(self):
++        both_started = asyncio.Event()
++        started, cancelled = [], set()
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            started.append(sample_id)
++            if len(started) == 2:
++                both_started.set()
++            try:
++                await both_started.wait()
++                if sample_id == 0:
++                    return response()
++                await asyncio.Future()
++            except asyncio.CancelledError:
++                cancelled.add(sample_id)
++                raise
++
++        checkpoint = mock.Mock()
++        checkpoint.append.side_effect = OSError("disk full")
++        with self.assertRaisesRegex(OSError, "disk full"):
++            await asyncio.wait_for(self.generate(
++                [row(0), row(1), row(2)], fake, checkpoint, concurrency=2
++            ), timeout=3)
++        self.assertEqual(started, [0, 1])
++        self.assertEqual(cancelled, {1})
++        checkpoint.append.assert_called_once()
++        generation.validate_routed_artifact(checkpoint.append.call_args.args[0], **DIMS)
++        self.progress.update.assert_not_called()
++
++    async def test_external_cancellation_awaits_all_owned_requests(self):
++        started = asyncio.Queue()
++        cancelled = set()
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            started.put_nowait(sample_id)
++            try:
++                await asyncio.Future()
++            except asyncio.CancelledError:
++                cancelled.add(sample_id)
++                raise
++
++        checkpoint = RecordingCheckpoint()
++        task = asyncio.create_task(self.generate([row(4), row(7), row(8)], fake, checkpoint, concurrency=2))
++        try:
++            self.assertEqual([await self.take(started), await self.take(started)], [4, 7])
++        finally:
++            task.cancel()
++            with self.assertRaises(asyncio.CancelledError):
++                await task
++        self.assertEqual(cancelled, {4, 7})
++        self.assertEqual(checkpoint.records, [])
++        self.progress.update.assert_not_called()
++
++    async def test_completion_order_checkpoint_resumes_in_original_selection_order(self):
++        second_started = asyncio.Event()
++        committed_three = asyncio.Event()
++
++        async def fake(address, **request):
++            sample_id = int(request["messages"][0]["content"])
++            if sample_id == 3:
++                second_started.set()
++            else:
++                await second_started.wait()
++                await committed_three.wait()
++            return response()
++
++        path = self.root / "resume.jsonl"
++        with generation.JsonlCheckpoint(path, dataset_sha256=SHA) as checkpoint:
++            original_append = checkpoint.append
++
++            def append(record):
++                original_append(record)
++                if record["id"] == 3:
++                    committed_three.set()
++
++            checkpoint.append = append
++            await asyncio.wait_for(self.generate([row(1), row(3)], fake, checkpoint, concurrency=2), timeout=3)
++        records = generation.read_results(path)
++        self.assertEqual([record["id"] for record in records], [3, 1])
++        with generation.JsonlCheckpoint(path, dataset_sha256=SHA) as checkpoint:
++            pending = generation.prepare_checkpoint(
++                [row(index) for index in range(10)], checkpoint, "[1,3,4,5,8]", [],
++                "/model", SAMPLING, dataset_sha256=SHA,
++            )
++            self.assertEqual([record["id"] for record in pending], [4, 5, 8])
++
++    async def test_http_session_and_connection_pool_are_shared_for_all_requests(self):
++        bodies = []
++
++        class HttpResponse:
++            async def __aenter__(self):
++                return self
++
++            async def __aexit__(self, *args):
++                return False
++
++            def raise_for_status(self):
++                pass
++
++            async def json(self):
++                await asyncio.sleep(0)
++                return response()
++
++        class Session:
++            async def __aenter__(self):
++                return self
++
++            async def __aexit__(self, *args):
++                return False
++
++            def post(self, url, **kwargs):
++                bodies.append(kwargs["json"])
++                return HttpResponse()
++
++        fake_aiohttp = types.SimpleNamespace(
++            ClientSession=mock.Mock(return_value=Session()),
++            ClientTimeout=mock.Mock(return_value=mock.sentinel.timeout),
++            TCPConnector=mock.Mock(return_value=mock.sentinel.connector),
++        )
++        checkpoint = RecordingCheckpoint()
++        with mock.patch.dict("sys.modules", {"aiohttp": fake_aiohttp}):
++            await self.generate([row(0), row(1), row(2)], None, checkpoint, concurrency=2)
++        fake_aiohttp.ClientSession.assert_called_once_with(
++            timeout=mock.sentinel.timeout, connector=mock.sentinel.connector,
++        )
++        fake_aiohttp.TCPConnector.assert_called_once_with(limit=2)
++        self.assertEqual(len(bodies), 3)
++        self.assertTrue(all(body["n"] == 1 for body in bodies))
++
++    async def test_invalid_concurrency_is_rejected_before_submitting(self):
++        for concurrency in (0, -1, True, 1.5):
++            request = mock.AsyncMock()
++            with self.assertRaisesRegex(ValueError, "positive integer"):
++                await self.generate([row(0)], request, RecordingCheckpoint(), concurrency=concurrency)
++            request.assert_not_called()
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -16,7 +16,7 @@
+ 
+ | 补丁 | 修改对象 | 用途 |
+ | --- | --- | --- |
+-| `main_generation_server_v0.10.0.patch` | `verl/trainer/main_generation_server.py` | 将官方脚本转换为当前服务自启、单样例顺序生成、索引选择、增量 JSONL、SHA256 续跑校验及原生路由响应保存版本。对应项目的 `util/main_generation_server.py`。 |
++| `main_generation_server_v0.10.0.patch` | `verl/trainer/main_generation_server.py` | 将官方脚本转换为当前服务自启、可配置有界并发且每题只生成一个结果、索引选择、增量 JSONL、SHA256 续跑校验及原生路由响应保存版本。对应项目的 `util/main_generation_server.py`。 |
+ | `main_eval_v0.10.0.patch` | `verl/trainer/main_eval.py` | 适配增量 JSONL、原始行位置 ID、数据集身份校验及准确率报告。对应 `util/main_eval.py`。 |
+ | `incremental_generation_v0.10.0.patch` | 上述两个文件 | 前两个补丁的合并版本，便于统一审核或应用。 |
+ 
+@@ -58,7 +58,7 @@
+ 
+ Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+@@ -90,6 +90,12 @@
+ 
+ `collection_startup_timeout.patch` 以生成进度条修改完成后的项目快照为基线，为 `02_collect_experts.sh` 设置 `VLLM_ENGINE_READY_TIMEOUT_S` 默认 1800 秒，将 `SERVER_START_TIMEOUT` 默认值改为 2400 秒，并同步逐行说明。前者控制 vLLM 内部等待引擎启动的时限，后者控制采集程序等待 HTTP 服务就绪的时限；两者均允许非空外层环境变量覆盖。当前脚本已包含修改，无需重复应用；用于其他副本时先执行 `git apply --check`。该补丁不修改 04 测试脚本，也不代表实际推理已验证通过。
+ 
++## 采集并发补丁
++
++`collection_concurrency.patch` 以采集服务启动等待时间修改完成后的项目快照为基线，增加 `--request-concurrency` 和共享 HTTP 连接池。Python 默认并发仍为 `1`；`02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 配置采集并发。任务数和完成队列都有上限，完成结果由一个 writer 校验、保存路由并提交 JSONL 后才补位。并发大于 `1` 时按选中 ID 顺序发起请求、按完成顺序保存，原始 ID 和基于 ID 的续跑规则不变，每题始终 `n=1`。
++
++异常退出时保留已经提交的结果；已收到但尚未提交的响应可能在续跑时重新生成。固定 seed 不保证不同批处理下逐 token 等价。该补丁不改变模型、数据集、512 token 输出预算、采样参数或原生路由采集方式，不修改 vLLM/vLLM-Ascend。当前文件已包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。实测和校验范围记录在上级 `native_routed_experts_verification.json` 的 `collection_concurrency_update` 中。
++
+ ## 保留的数据集准备补丁
+ 
+ | 补丁 | 历史修改 | 使用边界 |
+--- a/patches/main_generation_server_v0.10.0.patch
++++ b/patches/main_generation_server_v0.10.0.patch
+@@ -1,10 +1,10 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,982 @@
++@@ -11,183 +11,1056 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+-+"""Sequential, resumable generation through the native vLLM HTTP API.
+++"""Resumable, bounded-concurrency generation through the native vLLM HTTP API.
+ +
+ +Upstream commit: 769b3e600203af5257caad7b7cdb4588b75e4e2e.
+ +The checkpoint is an append-only JSONL file. Each result has its original
+@@ -13,6 +13,8 @@
+ +references an immutable raw HTTP response containing the native base64 NPY
+ +expert IDs. By default this entry point starts and stops its own vLLM HTTP
+ +service. Pass --server-url only to use an independently managed service.
+++The default request concurrency is one. With a higher concurrency, requests
+++start in selection order and results are committed in completion order.
+  """
+ -Generate responses given a dataset of prompts
+ -"""
+@@ -74,7 +76,7 @@
+ +import urllib.request
+ +import warnings
+ +from collections.abc import Mapping
+-+from contextlib import contextmanager
+++from contextlib import AsyncExitStack, contextmanager
+ +from pathlib import Path
+ +
+ +from tqdm import tqdm
+@@ -680,6 +682,13 @@
+ -        extra_headers = chat_complete_request.pop("extra_headers", {})
+ -        timeout = aiohttp.ClientTimeout(total=None)
+ -        session = aiohttp.ClientSession(timeout=timeout)
++-        async with session.post(
++-            url=f"http://{server_address}/v1/chat/completions",
++-            headers={"Authorization": "Bearer token-abc123", **extra_headers},
++-            json=chat_complete_request,
++-        ) as resp:
++-            data = await resp.json()
++-            return ChatCompletion(**data)
+ +        payload = base64.b64decode(encoded, validate=True)
+ +        stream = io.BytesIO(payload)
+ +        routes = np.load(stream, allow_pickle=False)
+@@ -746,7 +755,46 @@
+ +            if destination.is_symlink() or destination.read_bytes() != encoded:
+ +                raise ValueError(f"Existing artifact differs from its content-addressed name: {destination}")
+ +        _fsync_directory(directory)
+-+    finally:
++     finally:
++-        await session.close()
++-
++-
++-async def generate_per_replica(server_address, model_path: str, n_samples: int, sampling_params: dict, chat_lst: list):
++-    # here we should sample n_samples for each chat_lst.
++-    # we use aiohttp to avoid hang in AsyncOpenAI when the number of requests is large.
++-
++-    # client = AsyncOpenAI(
++-    #     api_key="123-abc",
++-    #     base_url=f"http://{server_address}/v1",
++-    # )
++-
++-    chat_complete_request = [
++-        {
++-            "model": model_path,
++-            "messages": messages,
++-            **sampling_params,
++-        }
++-        for messages in chat_lst
++-        for _ in range(n_samples)
++-    ]
++-
++-    tasks = [submit_request(server_address, **req) for req in chat_complete_request]
++-    results = await asyncio.gather(*tasks)
++-    return results
++-
++-
++-async def generate(
++-    server_addresses: list, model_path: str, n_samples: int, sampling_params: dict, chat_numpy: np.ndarray
++-):
++-    num_replicas = len(server_addresses)
++-    chat_sub_array = np.array_split(chat_numpy, num_replicas)
++-    chat_sub_array = [chat.tolist() for chat in chat_sub_array]
++-    assert len(server_addresses) == len(chat_sub_array)
++-    results = await asyncio.gather(
++-        *[
++-            generate_per_replica(server_addresses[i], model_path, n_samples, sampling_params, chat_sub_array[i])
++-            for i in range(num_replicas)
++-        ]
+ +        temporary.unlink(missing_ok=True)
+ +    return {
+ +        "schema": ARTIFACT_SCHEMA,
+@@ -789,7 +837,23 @@
+ +    response = payload.get("response")
+ +    routes = decode_routed_experts(
+ +        response, layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers
+-+    )
++     )
++-    return results
++-
++-
++-@hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
++-def main(config):
++-    ray.init(runtime_env={"env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "VLLM_USE_V1": "1"}})
++-
++-    pprint(OmegaConf.to_container(config, resolve=True))  # resolve=True will eval symbol values
++-    OmegaConf.resolve(config)
++-
++-    n_samples = config.actor_rollout_ref.rollout.n
++-
++-    if config.actor_rollout_ref.rollout.temperature == 0.0:
++-        assert n_samples == 1, "When temperature=0, n_samples must be 1."
++-    assert n_samples >= 1, "n_samples should always >= 1"
++-
+ +    prompt_tokens, completion_tokens = _usage_tokens(response)
+ +    if (reference.get("shape") != list(routes.shape)
+ +            or reference.get("prompt_tokens") != prompt_tokens
+@@ -800,128 +864,132 @@
+ +    return routes
+ +
+ +
+-+async def submit_request(server_address, **request):
+-+    import aiohttp
+-+
+-+    timeout = aiohttp.ClientTimeout(total=None)
+-+    async with aiohttp.ClientSession(timeout=timeout) as session:
+-         async with session.post(
+--            url=f"http://{server_address}/v1/chat/completions",
+--            headers={"Authorization": "Bearer token-abc123", **extra_headers},
+--            json=chat_complete_request,
+--        ) as resp:
+--            data = await resp.json()
+--            return ChatCompletion(**data)
+--    finally:
+--        await session.close()
+--
+--
+--async def generate_per_replica(server_address, model_path: str, n_samples: int, sampling_params: dict, chat_lst: list):
+--    # here we should sample n_samples for each chat_lst.
+--    # we use aiohttp to avoid hang in AsyncOpenAI when the number of requests is large.
+--
+--    # client = AsyncOpenAI(
+--    #     api_key="123-abc",
+--    #     base_url=f"http://{server_address}/v1",
+--    # )
+--
+--    chat_complete_request = [
+--        {
+--            "model": model_path,
+--            "messages": messages,
+--            **sampling_params,
+--        }
+--        for messages in chat_lst
+--        for _ in range(n_samples)
+--    ]
+--
+--    tasks = [submit_request(server_address, **req) for req in chat_complete_request]
+--    results = await asyncio.gather(*tasks)
+--    return results
+--
+--
+--async def generate(
+--    server_addresses: list, model_path: str, n_samples: int, sampling_params: dict, chat_numpy: np.ndarray
+--):
+--    num_replicas = len(server_addresses)
+--    chat_sub_array = np.array_split(chat_numpy, num_replicas)
+--    chat_sub_array = [chat.tolist() for chat in chat_sub_array]
+--    assert len(server_addresses) == len(chat_sub_array)
+--    results = await asyncio.gather(
+--        *[
+--            generate_per_replica(server_addresses[i], model_path, n_samples, sampling_params, chat_sub_array[i])
+--            for i in range(num_replicas)
+--        ]
+--    )
+--    return results
+--
+--
+--@hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
+--def main(config):
+--    ray.init(runtime_env={"env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "VLLM_USE_V1": "1"}})
+--
+--    pprint(OmegaConf.to_container(config, resolve=True))  # resolve=True will eval symbol values
+--    OmegaConf.resolve(config)
+--
+--    n_samples = config.actor_rollout_ref.rollout.n
+--
+--    if config.actor_rollout_ref.rollout.temperature == 0.0:
+--        assert n_samples == 1, "When temperature=0, n_samples must be 1."
+--    assert n_samples >= 1, "n_samples should always >= 1"
+--
+-+            f"{server_address.rstrip('/')}/v1/chat/completions",
+-+            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+-+            json=request,
+-+        ) as response:
+-+            response.raise_for_status()
+-+            result = await response.json()
+++async def submit_request(server_address, *, session=None, **request):
+++    if session is None:
+++        import aiohttp
+++
+++        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as owned_session:
+++            return await submit_request(server_address, session=owned_session, **request)
+++    async with session.post(
+++        f"{server_address.rstrip('/')}/v1/chat/completions",
+++        headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+++        json=request,
+++    ) as response:
+++        response.raise_for_status()
+++        result = await response.json()
+ +    response_text(result)
+ +    return result
+ +
+ +
+-+async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+-+                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+-+                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+-+                              experts_per_token=6, hash_layers=3):
+-+    """One in-flight sample. Persist each success BEFORE submitting the next."""
+++async def generate_samples(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+++                           request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+++                           capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+++                           experts_per_token=6, hash_layers=3, request_concurrency=1):
+++    """Keep a bounded request window and durably commit each completed sample.
+++
+++    Requests start in the supplied row order. A single writer commits their
+++    results in completion order, so a slow early sample cannot block refill.
+++    The default of one preserves the historical sequential behavior. A failed
+++    request stops refill; every owned task is cancelled and awaited on exit.
+++    """
+ +    if not server_addresses:
+ +        raise ValueError("No generation servers are available")
+++    if (isinstance(request_concurrency, bool) or not isinstance(request_concurrency, int)
+++            or request_concurrency < 1):
+++        raise ValueError("request_concurrency must be a positive integer")
+++    if capture_routed_experts and routes_dir is None:
+++        raise ValueError("--routes-dir is required when collecting native routed experts")
+ +    validate_dataset_sha256([], dataset_sha256)
+-+    request_fn = submit_request if request_fn is None else request_fn
+-+    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+-+        for index, row in enumerate(rows):
+-+            progress.set_postfix(id=row["id"])
+++
+++    async with AsyncExitStack() as stack:
+++        if request_fn is None:
+++            import aiohttp
+++
+++            session = await stack.enter_async_context(aiohttp.ClientSession(
+++                timeout=aiohttp.ClientTimeout(total=None),
+++                connector=aiohttp.TCPConnector(limit=request_concurrency),
+++            ))
+++
+++            async def request_fn(address, **request):
+++                return await submit_request(address, session=session, **request)
+++
+++        completed = asyncio.Queue(maxsize=request_concurrency)
+++        in_flight = set()
+++        remaining = iter(enumerate(rows))
+++        request_failed = False
+++
+++        async def request_one(index, row):
+++            nonlocal request_failed
+ +            request = dict(sampling_params)
+ +            request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+ +            if capture_routed_experts:
+ +                request["routed_experts_prompt_start"] = 0
+-+            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-+            record = dict(row)
+-+            record["dataset_sha256"] = dataset_sha256
+-+            record["responses"] = [response_text(response)]
+-+            record["_generation"] = {
+-+                "upstream_commit": UPSTREAM_COMMIT,
+-+                "input_sha256": input_digest(row),
+-+                "model_path": str(model_path),
+-+                "sampling": sampling_params,
+-+                "backend": "vllm-http",
+-+                "served_model_name": served_model_name,
+-+                "capture_routed_experts": capture_routed_experts,
+-+            }
+-+            if capture_routed_experts:
+-+                if routes_dir is None:
+-+                    raise ValueError("--routes-dir is required when collecting native routed experts")
+-+                record["_generation"]["routing"] = {
+-+                    "layers": layers, "experts": experts,
+-+                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+-+                }
+-+                record["routed_experts_artifact"] = save_routed_artifact(
+-+                    routes_dir, row["id"], dataset_sha256, response,
+-+                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-+                )
+-+            checkpoint.append(record)
+-+            # Advance only after the result (and any routing artifact) is durable.
+-+            progress.update(1)
+++            try:
+++                response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+++                return row, response
+++            except BaseException:
+++                # A failed task may be queued behind earlier successes. Stop
+++                # submitting new work as soon as the request itself fails.
+++                request_failed = True
+++                raise
+++
+++        def refill_one():
+++            if request_failed:
+++                return
+++            item = next(remaining, None)
+++            if item is None:
+++                return
+++            task = asyncio.create_task(request_one(*item))
+++            in_flight.add(task)
+++            # At most request_concurrency tasks exist, including completed
+++            # responses waiting for the single durable writer below.
+++            task.add_done_callback(completed.put_nowait)
+++
+++        with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+++            try:
+++                for _ in range(min(request_concurrency, len(rows))):
+++                    refill_one()
+++                while in_flight:
+++                    task = await completed.get()
+++                    in_flight.remove(task)
+++                    row, response = task.result()
+++                    progress.set_postfix(id=row["id"], in_flight=len(in_flight))
+++                    record = dict(row)
+++                    record["dataset_sha256"] = dataset_sha256
+++                    record["responses"] = [response_text(response)]
+++                    record["_generation"] = {
+++                        "upstream_commit": UPSTREAM_COMMIT,
+++                        "input_sha256": input_digest(row),
+++                        "model_path": str(model_path),
+++                        "sampling": sampling_params,
+++                        "backend": "vllm-http",
+++                        "served_model_name": served_model_name,
+++                        "capture_routed_experts": capture_routed_experts,
+++                    }
+++                    if capture_routed_experts:
+++                        record["_generation"]["routing"] = {
+++                            "layers": layers, "experts": experts,
+++                            "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++                        }
+++                        record["routed_experts_artifact"] = save_routed_artifact(
+++                            routes_dir, row["id"], dataset_sha256, response,
+++                            layers=layers, experts=experts, experts_per_token=experts_per_token,
+++                            hash_layers=hash_layers,
+++                        )
+++                    checkpoint.append(record)
+++                    # Advance/refill only after routing and JSONL are durable.
+++                    progress.update(1)
+++                    refill_one()
+++            finally:
+++                for task in in_flight:
+++                    task.cancel()
+++                if in_flight:
+++                    await asyncio.gather(*in_flight, return_exceptions=True)
+++
+++
+++# Preserve the historical helper imported by downstream scripts and tests.
+++# Its default remains one request; new callers should use generate_samples.
+++generate_sequential = generate_samples
+ +
+ +
+ +def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",
+@@ -1078,13 +1146,14 @@
+ +        # No service is launched until dataset/checkpoint validation succeeds
+ +        # and there is pending work. External mode never owns a service.
+ +        with generation_server(args, model_path) as server_url:
+-+            asyncio.run(generate_sequential(
+++            asyncio.run(generate_samples(
+ +                [server_url], model_path, sampling_params, pending, checkpoint,
+ +                args.prompt_key, dataset_sha256=dataset_sha256,
+ +                served_model_name=args.served_model_name,
+ +                capture_routed_experts=args.capture_routed_experts,
+ +                routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+ +                experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+++                request_concurrency=getattr(args, "request_concurrency", 1),
+ +            ))
+ +    print(f"Generation complete. Results: {output_path}", flush=True)
+ +
+@@ -1117,6 +1186,8 @@
+ +    parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
+ +    parser.add_argument("--max-num-seqs", type=int, default=48)
+ +    parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+++    parser.add_argument("--request-concurrency", type=int, default=1,
+++                        help="Maximum in-flight HTTP samples; >1 commits results in completion order")
+ +    parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+ +    parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+ +    parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -1141,6 +1212,8 @@
+ +        parser.error("--server-url must begin with http:// or https://")
+ +    if args.capture_routed_experts and not args.routes_dir:
+ +        parser.error("--routes-dir is required with --capture-routed-experts")
+++    if args.request_concurrency < 1:
+++        parser.error("--request-concurrency must be positive")
+ +    if args.layers < 1 or args.experts < 1 or not 1 <= args.experts_per_token <= args.experts:
+ +        parser.error("routing dimensions must be positive and experts-per-token <= experts")
+ +    if not 0 <= args.hash_layers <= args.layers:
+--- a/patches/incremental_generation_v0.10.0.patch
++++ b/patches/incremental_generation_v0.10.0.patch
+@@ -1,10 +1,10 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,982 @@
++@@ -11,183 +11,1056 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+-+"""Sequential, resumable generation through the native vLLM HTTP API.
+++"""Resumable, bounded-concurrency generation through the native vLLM HTTP API.
+ +
+ +Upstream commit: 769b3e600203af5257caad7b7cdb4588b75e4e2e.
+ +The checkpoint is an append-only JSONL file. Each result has its original
+@@ -13,6 +13,8 @@
+ +references an immutable raw HTTP response containing the native base64 NPY
+ +expert IDs. By default this entry point starts and stops its own vLLM HTTP
+ +service. Pass --server-url only to use an independently managed service.
+++The default request concurrency is one. With a higher concurrency, requests
+++start in selection order and results are committed in completion order.
+  """
+ -Generate responses given a dataset of prompts
+ -"""
+@@ -74,7 +76,7 @@
+ +import urllib.request
+ +import warnings
+ +from collections.abc import Mapping
+-+from contextlib import contextmanager
+++from contextlib import AsyncExitStack, contextmanager
+ +from pathlib import Path
+ +
+ +from tqdm import tqdm
+@@ -680,6 +682,13 @@
+ -        extra_headers = chat_complete_request.pop("extra_headers", {})
+ -        timeout = aiohttp.ClientTimeout(total=None)
+ -        session = aiohttp.ClientSession(timeout=timeout)
++-        async with session.post(
++-            url=f"http://{server_address}/v1/chat/completions",
++-            headers={"Authorization": "Bearer token-abc123", **extra_headers},
++-            json=chat_complete_request,
++-        ) as resp:
++-            data = await resp.json()
++-            return ChatCompletion(**data)
+ +        payload = base64.b64decode(encoded, validate=True)
+ +        stream = io.BytesIO(payload)
+ +        routes = np.load(stream, allow_pickle=False)
+@@ -746,7 +755,46 @@
+ +            if destination.is_symlink() or destination.read_bytes() != encoded:
+ +                raise ValueError(f"Existing artifact differs from its content-addressed name: {destination}")
+ +        _fsync_directory(directory)
+-+    finally:
++     finally:
++-        await session.close()
++-
++-
++-async def generate_per_replica(server_address, model_path: str, n_samples: int, sampling_params: dict, chat_lst: list):
++-    # here we should sample n_samples for each chat_lst.
++-    # we use aiohttp to avoid hang in AsyncOpenAI when the number of requests is large.
++-
++-    # client = AsyncOpenAI(
++-    #     api_key="123-abc",
++-    #     base_url=f"http://{server_address}/v1",
++-    # )
++-
++-    chat_complete_request = [
++-        {
++-            "model": model_path,
++-            "messages": messages,
++-            **sampling_params,
++-        }
++-        for messages in chat_lst
++-        for _ in range(n_samples)
++-    ]
++-
++-    tasks = [submit_request(server_address, **req) for req in chat_complete_request]
++-    results = await asyncio.gather(*tasks)
++-    return results
++-
++-
++-async def generate(
++-    server_addresses: list, model_path: str, n_samples: int, sampling_params: dict, chat_numpy: np.ndarray
++-):
++-    num_replicas = len(server_addresses)
++-    chat_sub_array = np.array_split(chat_numpy, num_replicas)
++-    chat_sub_array = [chat.tolist() for chat in chat_sub_array]
++-    assert len(server_addresses) == len(chat_sub_array)
++-    results = await asyncio.gather(
++-        *[
++-            generate_per_replica(server_addresses[i], model_path, n_samples, sampling_params, chat_sub_array[i])
++-            for i in range(num_replicas)
++-        ]
+ +        temporary.unlink(missing_ok=True)
+ +    return {
+ +        "schema": ARTIFACT_SCHEMA,
+@@ -789,7 +837,23 @@
+ +    response = payload.get("response")
+ +    routes = decode_routed_experts(
+ +        response, layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers
+-+    )
++     )
++-    return results
++-
++-
++-@hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
++-def main(config):
++-    ray.init(runtime_env={"env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "VLLM_USE_V1": "1"}})
++-
++-    pprint(OmegaConf.to_container(config, resolve=True))  # resolve=True will eval symbol values
++-    OmegaConf.resolve(config)
++-
++-    n_samples = config.actor_rollout_ref.rollout.n
++-
++-    if config.actor_rollout_ref.rollout.temperature == 0.0:
++-        assert n_samples == 1, "When temperature=0, n_samples must be 1."
++-    assert n_samples >= 1, "n_samples should always >= 1"
++-
+ +    prompt_tokens, completion_tokens = _usage_tokens(response)
+ +    if (reference.get("shape") != list(routes.shape)
+ +            or reference.get("prompt_tokens") != prompt_tokens
+@@ -800,128 +864,132 @@
+ +    return routes
+ +
+ +
+-+async def submit_request(server_address, **request):
+-+    import aiohttp
+-+
+-+    timeout = aiohttp.ClientTimeout(total=None)
+-+    async with aiohttp.ClientSession(timeout=timeout) as session:
+-         async with session.post(
+--            url=f"http://{server_address}/v1/chat/completions",
+--            headers={"Authorization": "Bearer token-abc123", **extra_headers},
+--            json=chat_complete_request,
+--        ) as resp:
+--            data = await resp.json()
+--            return ChatCompletion(**data)
+--    finally:
+--        await session.close()
+--
+--
+--async def generate_per_replica(server_address, model_path: str, n_samples: int, sampling_params: dict, chat_lst: list):
+--    # here we should sample n_samples for each chat_lst.
+--    # we use aiohttp to avoid hang in AsyncOpenAI when the number of requests is large.
+--
+--    # client = AsyncOpenAI(
+--    #     api_key="123-abc",
+--    #     base_url=f"http://{server_address}/v1",
+--    # )
+--
+--    chat_complete_request = [
+--        {
+--            "model": model_path,
+--            "messages": messages,
+--            **sampling_params,
+--        }
+--        for messages in chat_lst
+--        for _ in range(n_samples)
+--    ]
+--
+--    tasks = [submit_request(server_address, **req) for req in chat_complete_request]
+--    results = await asyncio.gather(*tasks)
+--    return results
+--
+--
+--async def generate(
+--    server_addresses: list, model_path: str, n_samples: int, sampling_params: dict, chat_numpy: np.ndarray
+--):
+--    num_replicas = len(server_addresses)
+--    chat_sub_array = np.array_split(chat_numpy, num_replicas)
+--    chat_sub_array = [chat.tolist() for chat in chat_sub_array]
+--    assert len(server_addresses) == len(chat_sub_array)
+--    results = await asyncio.gather(
+--        *[
+--            generate_per_replica(server_addresses[i], model_path, n_samples, sampling_params, chat_sub_array[i])
+--            for i in range(num_replicas)
+--        ]
+--    )
+--    return results
+--
+--
+--@hydra.main(config_path="config", config_name="ppo_trainer", version_base=None)
+--def main(config):
+--    ray.init(runtime_env={"env_vars": {"TOKENIZERS_PARALLELISM": "true", "NCCL_DEBUG": "WARN", "VLLM_USE_V1": "1"}})
+--
+--    pprint(OmegaConf.to_container(config, resolve=True))  # resolve=True will eval symbol values
+--    OmegaConf.resolve(config)
+--
+--    n_samples = config.actor_rollout_ref.rollout.n
+--
+--    if config.actor_rollout_ref.rollout.temperature == 0.0:
+--        assert n_samples == 1, "When temperature=0, n_samples must be 1."
+--    assert n_samples >= 1, "n_samples should always >= 1"
+--
+-+            f"{server_address.rstrip('/')}/v1/chat/completions",
+-+            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+-+            json=request,
+-+        ) as response:
+-+            response.raise_for_status()
+-+            result = await response.json()
+++async def submit_request(server_address, *, session=None, **request):
+++    if session is None:
+++        import aiohttp
+++
+++        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None)) as owned_session:
+++            return await submit_request(server_address, session=owned_session, **request)
+++    async with session.post(
+++        f"{server_address.rstrip('/')}/v1/chat/completions",
+++        headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+++        json=request,
+++    ) as response:
+++        response.raise_for_status()
+++        result = await response.json()
+ +    response_text(result)
+ +    return result
+ +
+ +
+-+async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+-+                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+-+                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+-+                              experts_per_token=6, hash_layers=3):
+-+    """One in-flight sample. Persist each success BEFORE submitting the next."""
+++async def generate_samples(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+++                           request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+++                           capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+++                           experts_per_token=6, hash_layers=3, request_concurrency=1):
+++    """Keep a bounded request window and durably commit each completed sample.
+++
+++    Requests start in the supplied row order. A single writer commits their
+++    results in completion order, so a slow early sample cannot block refill.
+++    The default of one preserves the historical sequential behavior. A failed
+++    request stops refill; every owned task is cancelled and awaited on exit.
+++    """
+ +    if not server_addresses:
+ +        raise ValueError("No generation servers are available")
+++    if (isinstance(request_concurrency, bool) or not isinstance(request_concurrency, int)
+++            or request_concurrency < 1):
+++        raise ValueError("request_concurrency must be a positive integer")
+++    if capture_routed_experts and routes_dir is None:
+++        raise ValueError("--routes-dir is required when collecting native routed experts")
+ +    validate_dataset_sha256([], dataset_sha256)
+-+    request_fn = submit_request if request_fn is None else request_fn
+-+    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+-+        for index, row in enumerate(rows):
+-+            progress.set_postfix(id=row["id"])
+++
+++    async with AsyncExitStack() as stack:
+++        if request_fn is None:
+++            import aiohttp
+++
+++            session = await stack.enter_async_context(aiohttp.ClientSession(
+++                timeout=aiohttp.ClientTimeout(total=None),
+++                connector=aiohttp.TCPConnector(limit=request_concurrency),
+++            ))
+++
+++            async def request_fn(address, **request):
+++                return await submit_request(address, session=session, **request)
+++
+++        completed = asyncio.Queue(maxsize=request_concurrency)
+++        in_flight = set()
+++        remaining = iter(enumerate(rows))
+++        request_failed = False
+++
+++        async def request_one(index, row):
+++            nonlocal request_failed
+ +            request = dict(sampling_params)
+ +            request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+ +            if capture_routed_experts:
+ +                request["routed_experts_prompt_start"] = 0
+-+            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-+            record = dict(row)
+-+            record["dataset_sha256"] = dataset_sha256
+-+            record["responses"] = [response_text(response)]
+-+            record["_generation"] = {
+-+                "upstream_commit": UPSTREAM_COMMIT,
+-+                "input_sha256": input_digest(row),
+-+                "model_path": str(model_path),
+-+                "sampling": sampling_params,
+-+                "backend": "vllm-http",
+-+                "served_model_name": served_model_name,
+-+                "capture_routed_experts": capture_routed_experts,
+-+            }
+-+            if capture_routed_experts:
+-+                if routes_dir is None:
+-+                    raise ValueError("--routes-dir is required when collecting native routed experts")
+-+                record["_generation"]["routing"] = {
+-+                    "layers": layers, "experts": experts,
+-+                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+-+                }
+-+                record["routed_experts_artifact"] = save_routed_artifact(
+-+                    routes_dir, row["id"], dataset_sha256, response,
+-+                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-+                )
+-+            checkpoint.append(record)
+-+            # Advance only after the result (and any routing artifact) is durable.
+-+            progress.update(1)
+++            try:
+++                response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+++                return row, response
+++            except BaseException:
+++                # A failed task may be queued behind earlier successes. Stop
+++                # submitting new work as soon as the request itself fails.
+++                request_failed = True
+++                raise
+++
+++        def refill_one():
+++            if request_failed:
+++                return
+++            item = next(remaining, None)
+++            if item is None:
+++                return
+++            task = asyncio.create_task(request_one(*item))
+++            in_flight.add(task)
+++            # At most request_concurrency tasks exist, including completed
+++            # responses waiting for the single durable writer below.
+++            task.add_done_callback(completed.put_nowait)
+++
+++        with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+++            try:
+++                for _ in range(min(request_concurrency, len(rows))):
+++                    refill_one()
+++                while in_flight:
+++                    task = await completed.get()
+++                    in_flight.remove(task)
+++                    row, response = task.result()
+++                    progress.set_postfix(id=row["id"], in_flight=len(in_flight))
+++                    record = dict(row)
+++                    record["dataset_sha256"] = dataset_sha256
+++                    record["responses"] = [response_text(response)]
+++                    record["_generation"] = {
+++                        "upstream_commit": UPSTREAM_COMMIT,
+++                        "input_sha256": input_digest(row),
+++                        "model_path": str(model_path),
+++                        "sampling": sampling_params,
+++                        "backend": "vllm-http",
+++                        "served_model_name": served_model_name,
+++                        "capture_routed_experts": capture_routed_experts,
+++                    }
+++                    if capture_routed_experts:
+++                        record["_generation"]["routing"] = {
+++                            "layers": layers, "experts": experts,
+++                            "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++                        }
+++                        record["routed_experts_artifact"] = save_routed_artifact(
+++                            routes_dir, row["id"], dataset_sha256, response,
+++                            layers=layers, experts=experts, experts_per_token=experts_per_token,
+++                            hash_layers=hash_layers,
+++                        )
+++                    checkpoint.append(record)
+++                    # Advance/refill only after routing and JSONL are durable.
+++                    progress.update(1)
+++                    refill_one()
+++            finally:
+++                for task in in_flight:
+++                    task.cancel()
+++                if in_flight:
+++                    await asyncio.gather(*in_flight, return_exceptions=True)
+++
+++
+++# Preserve the historical helper imported by downstream scripts and tests.
+++# Its default remains one request; new callers should use generate_samples.
+++generate_sequential = generate_samples
+ +
+ +
+ +def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",
+@@ -1078,13 +1146,14 @@
+ +        # No service is launched until dataset/checkpoint validation succeeds
+ +        # and there is pending work. External mode never owns a service.
+ +        with generation_server(args, model_path) as server_url:
+-+            asyncio.run(generate_sequential(
+++            asyncio.run(generate_samples(
+ +                [server_url], model_path, sampling_params, pending, checkpoint,
+ +                args.prompt_key, dataset_sha256=dataset_sha256,
+ +                served_model_name=args.served_model_name,
+ +                capture_routed_experts=args.capture_routed_experts,
+ +                routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+ +                experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+++                request_concurrency=getattr(args, "request_concurrency", 1),
+ +            ))
+ +    print(f"Generation complete. Results: {output_path}", flush=True)
+ +
+@@ -1117,6 +1186,8 @@
+ +    parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
+ +    parser.add_argument("--max-num-seqs", type=int, default=48)
+ +    parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+++    parser.add_argument("--request-concurrency", type=int, default=1,
+++                        help="Maximum in-flight HTTP samples; >1 commits results in completion order")
+ +    parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+ +    parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+ +    parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -1141,6 +1212,8 @@
+ +        parser.error("--server-url must begin with http:// or https://")
+ +    if args.capture_routed_experts and not args.routes_dir:
+ +        parser.error("--routes-dir is required with --capture-routed-experts")
+++    if args.request_concurrency < 1:
+++        parser.error("--request-concurrency must be positive")
+ +    if args.layers < 1 or args.experts < 1 or not 1 <= args.experts_per_token <= args.experts:
+ +        parser.error("routing dimensions must be positive and experts-per-token <= experts")
+ +    if not 0 <= args.hash_layers <= args.layers:

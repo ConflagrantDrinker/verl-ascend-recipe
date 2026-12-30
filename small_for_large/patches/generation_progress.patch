@@ -1,0 +1,409 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -140,6 +140,8 @@
+ 
+ 先保存响应、再提交 JSONL。提交前失败产生的孤立响应不计入频次。统计只跟随 JSONL 引用，不扫描目录；无需手动清除 dummy-run/warmup 日志，也不合并历史 rank 文本。
+ 
++服务就绪后自动显示 `Generating` 进度条，展示完成比例、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。总数是本次选择并排除 checkpoint 已完成记录后的 `pending` 数量，从 0 开始；仅在该题回答、采集模式下的路由及 JSONL 均保存成功后增加完成数，异常退出时保留实际完成数。采集和普通答案生成均无需额外参数；该进度表示样例保存进度，不表示模型加载或 token 生成进度。
++
+ ### 2.2 数据选择与中断续跑
+ 
+ | 环境变量 | 新生成 CLI 参数 | 默认值 |
+--- a/util/main_generation_server.py
++++ b/util/main_generation_server.py
+@@ -46,6 +46,8 @@
+ from collections.abc import Mapping
+ from contextlib import contextmanager
+ from pathlib import Path
++
++from tqdm import tqdm
+ 
+ UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
+@@ -777,37 +779,40 @@
+         raise ValueError("No generation servers are available")
+     validate_dataset_sha256([], dataset_sha256)
+     request_fn = submit_request if request_fn is None else request_fn
+-    for index, row in enumerate(rows):
+-        request = dict(sampling_params)
+-        request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+-        if capture_routed_experts:
+-            request["routed_experts_prompt_start"] = 0
+-        response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-        record = dict(row)
+-        record["dataset_sha256"] = dataset_sha256
+-        record["responses"] = [response_text(response)]
+-        record["_generation"] = {
+-            "upstream_commit": UPSTREAM_COMMIT,
+-            "input_sha256": input_digest(row),
+-            "model_path": str(model_path),
+-            "sampling": sampling_params,
+-            "backend": "vllm-http",
+-            "served_model_name": served_model_name,
+-            "capture_routed_experts": capture_routed_experts,
+-        }
+-        if capture_routed_experts:
+-            if routes_dir is None:
+-                raise ValueError("--routes-dir is required when collecting native routed experts")
+-            record["_generation"]["routing"] = {
+-                "layers": layers, "experts": experts,
+-                "experts_per_token": experts_per_token, "hash_layers": hash_layers,
++    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
++        for index, row in enumerate(rows):
++            progress.set_postfix(id=row["id"])
++            request = dict(sampling_params)
++            request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
++            if capture_routed_experts:
++                request["routed_experts_prompt_start"] = 0
++            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
++            record = dict(row)
++            record["dataset_sha256"] = dataset_sha256
++            record["responses"] = [response_text(response)]
++            record["_generation"] = {
++                "upstream_commit": UPSTREAM_COMMIT,
++                "input_sha256": input_digest(row),
++                "model_path": str(model_path),
++                "sampling": sampling_params,
++                "backend": "vllm-http",
++                "served_model_name": served_model_name,
++                "capture_routed_experts": capture_routed_experts,
+             }
+-            record["routed_experts_artifact"] = save_routed_artifact(
+-                routes_dir, row["id"], dataset_sha256, response,
+-                layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-            )
+-        checkpoint.append(record)
+-        print(f"saved id={row['id']} ({index + 1}/{len(rows)} pending samples)", flush=True)
++            if capture_routed_experts:
++                if routes_dir is None:
++                    raise ValueError("--routes-dir is required when collecting native routed experts")
++                record["_generation"]["routing"] = {
++                    "layers": layers, "experts": experts,
++                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
++                }
++                record["routed_experts_artifact"] = save_routed_artifact(
++                    routes_dir, row["id"], dataset_sha256, response,
++                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
++                )
++            checkpoint.append(record)
++            # Advance only after the result (and any routing artifact) is durable.
++            progress.update(1)
+ 
+ 
+ def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -150,6 +150,8 @@
+ 
+ 每题固定 `n=1, stream=false`，只允许一个请求在途。唯一回答追加并 `flush + fsync` 后才开始下一题。设置 seed 不保证跨后端、拓扑和版本的逐位一致性。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`。
+ 
++服务就绪后自动显示 `Generating` 进度条，包含百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。分母是本次排除 checkpoint 已完成记录后的 `pending` 数量，从 0 开始；回答、可选路由和 JSONL 保存成功后才计为完成，异常退出时进度条保留实际完成数。采集与普通答案生成共用，无需新增参数；模型加载和单题 token 生成不计入该进度。
++
+ ### ID、指纹与恢复
+ 
+ 结果 `id` 为输入拼接后、选择前的原始位置，选择 `[0,3,10]` 保存的仍为 0、3、10，输入文件不改。`dataset_sha256` 覆盖选择前全部文件；单文件等于原始字节 SHA256，多文件是有序 hash/size 清单的规范 JSON 摘要。选择改变不改变指纹，重写 Parquet 可能改变指纹。
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -68,6 +68,8 @@
+ 
+ 每条请求固定 `n=1, stream=false`，同时只提交一道题。回答和路由校验成功后先保存原始响应 artifact，再追加结果 JSONL，`flush + fsync` 后才请求下一题。该设计优先保证提交边界，不以并发吞吐为目标。裁剪模型仅做答案测试时，省略 `--capture-routed-experts`、`--routes-dir` 及路由维度参数即可。
+ 
++服务就绪后默认显示 `Generating` 进度条，展示百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。总数等于此次选择并排除 checkpoint 已完成 ID 后的 `pending` 数量，从 0 开始；只有回答、可选路由和 JSONL 保存成功后才推进，异常退出会关闭进度条并保留实际完成数。此显示同时用于采集和普通答案生成，无需额外参数，不表示模型加载或逐 token 生成的进度。
++
+ `--dataset` 可重复，全部输入按参数顺序拼接。结果顶层 `id` 是选择之前的全局原始行位置，输入原有 `id` 不控制结果身份；源文件不改，`extra_info.index` 等字段保留。
+ 
+ | `--selection` | 本次选中位置 |
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -58,7 +58,7 @@
+ 
+ Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+@@ -82,6 +82,10 @@
+ 
+ 当前文件已经包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
+ 
++## 生成进度条补丁
++
++`generation_progress.patch` 以采集启用 V2 Model Runner 后的项目快照为基线，为 `main_generation_server.py` 增加 `tqdm` 进度条，并同步说明与官方基线补丁。进度以本次待生成样例为总数，仅在结果成功保存后推进；异常退出时保留实际完成数。当前镜像已提供 `tqdm`，无需另行安装。该补丁不改变请求参数、checkpoint 格式或专家统计方法。当前文件已经包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
++
+ ## 保留的数据集准备补丁
+ 
+ | 补丁 | 历史修改 | 使用边界 |
+--- a/patches/main_generation_server_v0.10.0.patch
++++ b/patches/main_generation_server_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,977 @@
++@@ -11,183 +11,982 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -76,6 +76,8 @@
+ +from collections.abc import Mapping
+ +from contextlib import contextmanager
+ +from pathlib import Path
+++
+++from tqdm import tqdm
+ +
+ +UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ +ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
+@@ -828,43 +830,7 @@
+ -            "model": model_path,
+ -            "messages": messages,
+ -            **sampling_params,
+-+            f"{server_address.rstrip('/')}/v1/chat/completions",
+-+            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+-+            json=request,
+-+        ) as response:
+-+            response.raise_for_status()
+-+            result = await response.json()
+-+    response_text(result)
+-+    return result
+-+
+-+
+-+async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+-+                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+-+                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+-+                              experts_per_token=6, hash_layers=3):
+-+    """One in-flight sample. Persist each success BEFORE submitting the next."""
+-+    if not server_addresses:
+-+        raise ValueError("No generation servers are available")
+-+    validate_dataset_sha256([], dataset_sha256)
+-+    request_fn = submit_request if request_fn is None else request_fn
+-+    for index, row in enumerate(rows):
+-+        request = dict(sampling_params)
+-+        request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+-+        if capture_routed_experts:
+-+            request["routed_experts_prompt_start"] = 0
+-+        response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-+        record = dict(row)
+-+        record["dataset_sha256"] = dataset_sha256
+-+        record["responses"] = [response_text(response)]
+-+        record["_generation"] = {
+-+            "upstream_commit": UPSTREAM_COMMIT,
+-+            "input_sha256": input_digest(row),
+-+            "model_path": str(model_path),
+-+            "sampling": sampling_params,
+-+            "backend": "vllm-http",
+-+            "served_model_name": served_model_name,
+-+            "capture_routed_experts": capture_routed_experts,
+-         }
++-        }
+ -        for messages in chat_lst
+ -        for _ in range(n_samples)
+ -    ]
+@@ -903,19 +869,59 @@
+ -        assert n_samples == 1, "When temperature=0, n_samples must be 1."
+ -    assert n_samples >= 1, "n_samples should always >= 1"
+ -
+-+        if capture_routed_experts:
+-+            if routes_dir is None:
+-+                raise ValueError("--routes-dir is required when collecting native routed experts")
+-+            record["_generation"]["routing"] = {
+-+                "layers": layers, "experts": experts,
+-+                "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++            f"{server_address.rstrip('/')}/v1/chat/completions",
+++            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+++            json=request,
+++        ) as response:
+++            response.raise_for_status()
+++            result = await response.json()
+++    response_text(result)
+++    return result
+++
+++
+++async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+++                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+++                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+++                              experts_per_token=6, hash_layers=3):
+++    """One in-flight sample. Persist each success BEFORE submitting the next."""
+++    if not server_addresses:
+++        raise ValueError("No generation servers are available")
+++    validate_dataset_sha256([], dataset_sha256)
+++    request_fn = submit_request if request_fn is None else request_fn
+++    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+++        for index, row in enumerate(rows):
+++            progress.set_postfix(id=row["id"])
+++            request = dict(sampling_params)
+++            request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+++            if capture_routed_experts:
+++                request["routed_experts_prompt_start"] = 0
+++            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+++            record = dict(row)
+++            record["dataset_sha256"] = dataset_sha256
+++            record["responses"] = [response_text(response)]
+++            record["_generation"] = {
+++                "upstream_commit": UPSTREAM_COMMIT,
+++                "input_sha256": input_digest(row),
+++                "model_path": str(model_path),
+++                "sampling": sampling_params,
+++                "backend": "vllm-http",
+++                "served_model_name": served_model_name,
+++                "capture_routed_experts": capture_routed_experts,
+ +            }
+-+            record["routed_experts_artifact"] = save_routed_artifact(
+-+                routes_dir, row["id"], dataset_sha256, response,
+-+                layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-+            )
+-+        checkpoint.append(record)
+-+        print(f"saved id={row['id']} ({index + 1}/{len(rows)} pending samples)", flush=True)
+++            if capture_routed_experts:
+++                if routes_dir is None:
+++                    raise ValueError("--routes-dir is required when collecting native routed experts")
+++                record["_generation"]["routing"] = {
+++                    "layers": layers, "experts": experts,
+++                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++                }
+++                record["routed_experts_artifact"] = save_routed_artifact(
+++                    routes_dir, row["id"], dataset_sha256, response,
+++                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+++                )
+++            checkpoint.append(record)
+++            # Advance only after the result (and any routing artifact) is durable.
+++            progress.update(1)
+ +
+ +
+ +def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",
+--- a/patches/incremental_generation_v0.10.0.patch
++++ b/patches/incremental_generation_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,977 @@
++@@ -11,183 +11,982 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -76,6 +76,8 @@
+ +from collections.abc import Mapping
+ +from contextlib import contextmanager
+ +from pathlib import Path
+++
+++from tqdm import tqdm
+ +
+ +UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ +ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
+@@ -828,43 +830,7 @@
+ -            "model": model_path,
+ -            "messages": messages,
+ -            **sampling_params,
+-+            f"{server_address.rstrip('/')}/v1/chat/completions",
+-+            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+-+            json=request,
+-+        ) as response:
+-+            response.raise_for_status()
+-+            result = await response.json()
+-+    response_text(result)
+-+    return result
+-+
+-+
+-+async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+-+                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+-+                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+-+                              experts_per_token=6, hash_layers=3):
+-+    """One in-flight sample. Persist each success BEFORE submitting the next."""
+-+    if not server_addresses:
+-+        raise ValueError("No generation servers are available")
+-+    validate_dataset_sha256([], dataset_sha256)
+-+    request_fn = submit_request if request_fn is None else request_fn
+-+    for index, row in enumerate(rows):
+-+        request = dict(sampling_params)
+-+        request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+-+        if capture_routed_experts:
+-+            request["routed_experts_prompt_start"] = 0
+-+        response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+-+        record = dict(row)
+-+        record["dataset_sha256"] = dataset_sha256
+-+        record["responses"] = [response_text(response)]
+-+        record["_generation"] = {
+-+            "upstream_commit": UPSTREAM_COMMIT,
+-+            "input_sha256": input_digest(row),
+-+            "model_path": str(model_path),
+-+            "sampling": sampling_params,
+-+            "backend": "vllm-http",
+-+            "served_model_name": served_model_name,
+-+            "capture_routed_experts": capture_routed_experts,
+-         }
++-        }
+ -        for messages in chat_lst
+ -        for _ in range(n_samples)
+ -    ]
+@@ -903,19 +869,59 @@
+ -        assert n_samples == 1, "When temperature=0, n_samples must be 1."
+ -    assert n_samples >= 1, "n_samples should always >= 1"
+ -
+-+        if capture_routed_experts:
+-+            if routes_dir is None:
+-+                raise ValueError("--routes-dir is required when collecting native routed experts")
+-+            record["_generation"]["routing"] = {
+-+                "layers": layers, "experts": experts,
+-+                "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++            f"{server_address.rstrip('/')}/v1/chat/completions",
+++            headers={"Authorization": "Bearer " + os.environ.get("VLLM_API_KEY", "token-abc123")},
+++            json=request,
+++        ) as response:
+++            response.raise_for_status()
+++            result = await response.json()
+++    response_text(result)
+++    return result
+++
+++
+++async def generate_sequential(server_addresses, model_path, sampling_params, rows, checkpoint, prompt_key="prompt",
+++                              request_fn=None, *, dataset_sha256, served_model_name="pruning-model",
+++                              capture_routed_experts=False, routes_dir=None, layers=43, experts=256,
+++                              experts_per_token=6, hash_layers=3):
+++    """One in-flight sample. Persist each success BEFORE submitting the next."""
+++    if not server_addresses:
+++        raise ValueError("No generation servers are available")
+++    validate_dataset_sha256([], dataset_sha256)
+++    request_fn = submit_request if request_fn is None else request_fn
+++    with tqdm(total=len(rows), desc="Generating", unit="sample", dynamic_ncols=True) as progress:
+++        for index, row in enumerate(rows):
+++            progress.set_postfix(id=row["id"])
+++            request = dict(sampling_params)
+++            request.update(model=served_model_name, messages=row[prompt_key], n=1, stream=False)
+++            if capture_routed_experts:
+++                request["routed_experts_prompt_start"] = 0
+++            response = await request_fn(server_addresses[index % len(server_addresses)], **request)
+++            record = dict(row)
+++            record["dataset_sha256"] = dataset_sha256
+++            record["responses"] = [response_text(response)]
+++            record["_generation"] = {
+++                "upstream_commit": UPSTREAM_COMMIT,
+++                "input_sha256": input_digest(row),
+++                "model_path": str(model_path),
+++                "sampling": sampling_params,
+++                "backend": "vllm-http",
+++                "served_model_name": served_model_name,
+++                "capture_routed_experts": capture_routed_experts,
+ +            }
+-+            record["routed_experts_artifact"] = save_routed_artifact(
+-+                routes_dir, row["id"], dataset_sha256, response,
+-+                layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+-+            )
+-+        checkpoint.append(record)
+-+        print(f"saved id={row['id']} ({index + 1}/{len(rows)} pending samples)", flush=True)
+++            if capture_routed_experts:
+++                if routes_dir is None:
+++                    raise ValueError("--routes-dir is required when collecting native routed experts")
+++                record["_generation"]["routing"] = {
+++                    "layers": layers, "experts": experts,
+++                    "experts_per_token": experts_per_token, "hash_layers": hash_layers,
+++                }
+++                record["routed_experts_artifact"] = save_routed_artifact(
+++                    routes_dir, row["id"], dataset_sha256, response,
+++                    layers=layers, experts=experts, experts_per_token=experts_per_token, hash_layers=hash_layers,
+++                )
+++            checkpoint.append(record)
+++            # Advance only after the result (and any routing artifact) is durable.
+++            progress.update(1)
+ +
+ +
+ +def prepare_checkpoint(rows, checkpoint, selection, resume_records, model_path, sampling_params, prompt_key="prompt",

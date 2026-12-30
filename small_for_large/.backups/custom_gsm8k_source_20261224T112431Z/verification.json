@@ -1,0 +1,82 @@
+{
+  "status": "passed",
+  "baseline_sha256": {
+    "script/00_config.sh": "34dec88a79506ce1d61a8b68581554885c78ec5d80feb31c6538c448170ecbfc",
+    "script/01_prepare_gsm8k.sh": "6b14d98daadb1d5389645376287f1e56044176b2ed3b31c348f84f7d1eb4569b",
+    "script/02_collect_experts.sh": "13bdd5760943415cdf5ed98f2a0feac15f8c4b69e6f08089e72ee8bffb81f0d3",
+    "script/03_prune_model.sh": "a2db1e232b890b64c95e709ad11b86b7564a24f2bcd27063ab0aa71881edd47c",
+    "script/04_test_pruned.sh": "30d41f2ebc5977b9cb988476903eec0d1382b788be16af411f11366fefccd73e",
+    "script/README_scripts_zh.md": "5a3312c5b9c30347def6e54c764a79af6716a79668a68e3742c0162f64458f08",
+    "README_zh.md": "bf7a99907b345352aaf660b76036b9a71bec8dd59f7440c45a9c4f87bfb890f1",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975"
+  },
+  "new_sha256": {
+    "script/01_prepare_gsm8k.sh": "f2f2faf0a73d73d6b8154563761ea91387b03b9639f5ccb72c491375e2ecf9a1",
+    "script/README_scripts_zh.md": "ca5c1f01e31595f08780358ae097e441a0ebc7aa0236e7a1aee6fb83590190ed",
+    "README_zh.md": "08685190d46b6a99b5ff17ad2ea1e11a5c1ff5eb7b4226b32d4d3ef04ac3fe66"
+  },
+  "bash_syntax": "passed",
+  "documentation_nonempty_lines": 214,
+  "documentation_source_match": "passed",
+  "utf8_lf": "passed",
+  "patch_apply_check": "passed",
+  "shell_tests": {
+    "status": "passed",
+    "tests": 12,
+    "passed": 12,
+    "failed": 0,
+    "scope": "shell argument forwarding, file reuse, failure propagation, real SHA256 manifests; Python dataset programs stubbed",
+    "checks": [
+      {
+        "test": "default_source",
+        "status": "passed"
+      },
+      {
+        "test": "environment_source",
+        "status": "passed"
+      },
+      {
+        "test": "positional_precedence",
+        "status": "passed"
+      },
+      {
+        "test": "literal_special_characters",
+        "status": "passed"
+      },
+      {
+        "test": "reuse_complete_with_source",
+        "status": "passed"
+      },
+      {
+        "test": "reuse_existing_data_dir",
+        "status": "passed"
+      },
+      {
+        "test": "incomplete_output",
+        "status": "passed"
+      },
+      {
+        "test": "excess_arguments",
+        "status": "passed"
+      },
+      {
+        "test": "preprocessing_failure",
+        "status": "passed"
+      },
+      {
+        "test": "validation_failure",
+        "status": "passed"
+      },
+      {
+        "test": "empty_source_defaults",
+        "status": "passed"
+      },
+      {
+        "test": "empty_positional_falls_back_to_environment",
+        "status": "passed"
+      }
+    ]
+  },
+  "real_dataset_downloaded": false,
+  "real_model_inference_tested": false
+}

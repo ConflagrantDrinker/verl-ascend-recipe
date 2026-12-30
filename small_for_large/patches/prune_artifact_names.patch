@@ -1,0 +1,154 @@
+diff --git a/README_gsm8k_single_node.md b/README_gsm8k_single_node.md
+--- a/README_gsm8k_single_node.md
++++ b/README_gsm8k_single_node.md
+@@ -239,7 +239,9 @@
+ TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+-`04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。`SMOKE_SELECTION` 默认 `null`，选择完整 `train.parquet`（标准 GSM8K train 为 7473 题）。生成器逐题增量保存，返回前清理自身服务，脚本随后评分，保留完整 train 的 SHA256 和原始行 ID。测试回答默认保存到 `smoke_train_responses.jsonl`，评分前缀为 `smoke_train_eval`，与源模型采集结果及旧 test 结果分开。已有同一 train 文件、同一生成配置的部分结果可以续跑，仅补全尚未完成的题目；旧 test 结果保留，但不能作为 train 的 checkpoint，显式覆盖 `SMOKE_RESULTS` 时也须使用匹配的数据集。
++`04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。`SMOKE_SELECTION` 默认 `null`，选择完整 `train.parquet`（标准 GSM8K train 为 7473 题）。生成器逐题增量保存，返回前清理自身服务，脚本随后评分，保留完整 train 的 SHA256 和原始行 ID。测试回答默认保存到 `prune_train_responses.jsonl`，评分前缀为 `prune_train_eval`，与源模型采集结果及旧 test 结果分开。已有同一 train 文件、同一生成配置的部分结果可以续跑，仅补全尚未完成的题目；旧 test 结果保留，但不能作为 train 的 checkpoint，显式覆盖 `SMOKE_RESULTS` 时也须使用匹配的数据集。
++
++服务、生成和评分日志分别命名为 `vllm_prune_<时间戳>.log`、`prune_<时间戳>.log`、`prune_eval_<时间戳>.log`。文件名调整后仍保留 `SMOKE_RESULTS`、`SMOKE_SELECTION` 和 `TEST_EVAL_PREFIX` 环境变量接口。旧产物不会自动重命名；如需续跑旧训练集结果，可显式设置 `SMOKE_RESULTS="$RUN_DIR/smoke_train_responses.jsonl"`。
+ 
+ `04` 的客户端 HTTP 并发由 `REQUEST_CONCURRENCY` 控制，默认 `1024`，可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/04_test_pruned.sh"` 恢复严格串行。它与默认 `MAX_NUM_SEQS=48` 的引擎调度序列上限、DP8 的服务端推理组数含义不同。请求按选中原始 ID 的顺序发起，单个写入者按完成顺序提交结果；并发不改变原始 ID、每题 `n=1` 或按已提交 ID 跳过的续跑规则。默认并发 `1024` 的实际吞吐收益需按部署测量。
+ 
+@@ -250,14 +252,14 @@
+ ```bash
+ TOP_N=16 \
+ SMOKE_SELECTION=:8 \
+-SMOKE_RESULTS="$RUN_DIR/smoke_train8_responses.jsonl" \
+-TEST_EVAL_PREFIX="$RUN_DIR/smoke_train8_eval" \
++SMOKE_RESULTS="$RUN_DIR/prune_train8_responses.jsonl" \
++TEST_EVAL_PREFIX="$RUN_DIR/prune_train8_eval" \
+   bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+ 完成后汇总实际运行结果：源/输出模型路径、Top n 与各层专家数量、数据 SHA256、所选和完成样例数、采样与并行配置、prefill/decode/total 计数、原模型 train 准确率、裁剪模型 train 测试范围及准确率、输出权重大小与验证范围。比较裁剪前后分数时须保持样例集合及采样配置一致；当前 train 也用于选择专家，所得分数不代表独立 test 集上的泛化能力。
+ 
+-主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top16/`、`smoke_train_responses.jsonl` 和 `smoke_train_eval.*`；服务、生成、评分与裁剪日志分别保留。
++主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top16/`、`prune_train_responses.jsonl` 和 `prune_train_eval.*`；服务、生成、评分与裁剪日志分别保留。
+ 
+ ## 5. 一步执行与文件说明
+ 
+diff --git a/script/04_test_pruned.sh b/script/04_test_pruned.sh
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -7,8 +7,8 @@
+ export TOP_N="${TOP_N:-16}"
+ export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"
+ export SMOKE_SELECTION="${SMOKE_SELECTION:-null}"
+-export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_train_responses.jsonl}"
+-export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_train_eval}"
++export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/prune_train_responses.jsonl}"
++export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/prune_train_eval}"
+ 
+ # These defaults are independent of the source-model collection process.
+ export NPU_COUNT="${NPU_COUNT:-16}"
+@@ -49,7 +49,7 @@
+   --data-parallel-size "$DP_SIZE" \
+   --pipeline-parallel-size "$PP_SIZE" \
+   --server-port "$VLLM_PORT" \
+-  --server-log "$RUN_DIR/vllm_smoke_${stamp}.log" \
++  --server-log "$RUN_DIR/vllm_prune_${stamp}.log" \
+   --server-start-timeout "$SERVER_START_TIMEOUT" \
+   --max-model-len "$MAX_MODEL_LEN" \
+   --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
+@@ -60,7 +60,7 @@
+   --selection "$SMOKE_SELECTION" \
+   --temperature "$TEMPERATURE" --top-p "$TOP_P" \
+   --max-tokens "$RESPONSE_LENGTH" --seed "$SEED" \
+-  2>&1 | tee "$RUN_DIR/smoke_${stamp}.log"
++  2>&1 | tee "$RUN_DIR/prune_${stamp}.log"
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+   --dataset "$DATA_DIR/train.parquet" --results "$SMOKE_RESULTS" \
+@@ -69,4 +69,4 @@
+   data.path="$SMOKE_RESULTS" \
+   +data.details_path="$TEST_EVAL_PREFIX.details.jsonl" \
+   +data.summary_path="$TEST_EVAL_PREFIX.summary.json" \
+-  2>&1 | tee "$RUN_DIR/smoke_eval_${stamp}.log"
++  2>&1 | tee "$RUN_DIR/prune_eval_${stamp}.log"
+diff --git a/script/README_scripts_zh.md b/script/README_scripts_zh.md
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -11,7 +11,7 @@
+ | 01 | 每次覆盖 train/test Parquet，记录 data.sha256 |
+ | 02 | train_responses.jsonl、routed_experts/ 下逐题原始 HTTP 响应 gzip、train_eval.* |
+ | 03 | frequencies_时间戳/expert_frequencies.json、frequency_manifest.json、裁剪模型及 pruning_manifest.json |
+-| 04 | 默认完整 train 的 smoke_train_responses.jsonl、smoke_train_eval.* |
++| 04 | 默认完整 train 的 prune_train_responses.jsonl、prune_train_eval.* |
+ 
+ 02/04 调用 main_generation_server.py，由 Python 在校验数据集和 checkpoint 后启动并管理 vLLM 服务；没有待生成样例时不启动服务。02 传入 --capture-routed-experts，使 Python 启动命令加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02 不修改 TOPK_SAVE_PATH，04 取消继承的 TOPK_SAVE_PATH；03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
+ 
+@@ -211,8 +211,8 @@
+ | 7 | <code>export TOP_N=&quot;${TOP_N:-16}&quot;</code> | 设置学习型 MoE 层保留的专家数，默认 16；前三层 hash 专家全部保留；非空外层值优先。 |
+ | 8 | <code>export OUTPUT_MODEL=&quot;${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}&quot;</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+ | 9 | <code>export SMOKE_SELECTION=&quot;${SMOKE_SELECTION:-null}&quot;</code> | 设置完整 train 文件的索引选择，默认 null，使用全部数据（标准 GSM8K train 为 7473 题）；可显式设置 :8 仅测前 8 题；非空外层值优先。 |
+-| 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/smoke_train_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_train_responses.jsonl；与源模型采集和旧 test 结果分开，同数据同配置可续跑；非空外层值优先。 |
+-| 11 | <code>export TEST_EVAL_PREFIX=&quot;${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_train_eval}&quot;</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/smoke_train_eval；非空外层值优先。 |
++| 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/prune_train_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/prune_train_responses.jsonl；与源模型采集和旧 test 结果分开，同数据同配置可续跑；非空外层值优先。 |
++| 11 | <code>export TEST_EVAL_PREFIX=&quot;${TEST_EVAL_PREFIX:-$RUN_DIR/prune_train_eval}&quot;</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/prune_train_eval；非空外层值优先。 |
+ | 13 | <code># These defaults are independent of the source-model collection process.</code> | 注释：测试阶段单独设置推理默认值，不会从先前用另一个 Bash 进程运行的 02 自动继承内部变量。 |
+ | 14 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+ | 15 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+@@ -250,7 +250,7 @@
+ | 49 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按选中原始 ID 顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
+ | 50 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+ | 51 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 52 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 52 | <code>  --server-log &quot;$RUN_DIR/vllm_prune_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+ | 53 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+ | 54 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+ | 55 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+@@ -261,7 +261,7 @@
+ | 60 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+ | 61 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
+ | 62 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+-| 63 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 63 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/prune_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ | 65 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+ | 66 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 train 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+ | 67 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+@@ -269,4 +269,4 @@
+ | 69 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+ | 70 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+ | 71 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等；ids 按升序合并为闭区间，如 [[1,4],[6,6],[8,10]]。details 的逐条 id 和顺序不变。 |
+-| 72 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 72 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/prune_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+diff --git a/util/README_zh.md b/util/README_zh.md
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -187,7 +187,7 @@
+ 
+ 评分覆盖文件中全部完整结果，不接受 `data.selection`。每行须有唯一 ID、一个非空回答及评分字段；分母为实际记录数，不推断全量覆盖率。仅分数全为 0/1 时输出 correct/accuracy，非二值为 null。训练集采集准确率不能作为 test 成绩。
+ 
+-当前 `04_test_pruned.sh` 默认在完整 `train.parquet` 上生成并评分，结果为 `smoke_train_responses.jsonl`，评分产物为 `smoke_train_eval.details.jsonl` 和 `smoke_train_eval.summary.json`；可用 `SMOKE_SELECTION` 选择部分训练样例。训练集结果使用独立文件名，与旧 test 结果分开；续跑仍须通过数据集 SHA256 检查。
++当前 `04_test_pruned.sh` 默认在完整 `train.parquet` 上生成并评分，结果为 `prune_train_responses.jsonl`，评分产物为 `prune_train_eval.details.jsonl` 和 `prune_train_eval.summary.json`；可用 `SMOKE_SELECTION` 选择部分训练样例。训练集结果使用独立文件名，与旧 test 结果分开；续跑仍须通过数据集 SHA256 检查。`SMOKE_RESULTS` 和 `TEST_EVAL_PREFIX` 配置接口保留；旧产物不重命名或删除，可显式设置 `SMOKE_RESULTS="$RUN_DIR/smoke_train_responses.jsonl"` 继续同一训练集的旧结果。
+ 
+ | 产物或字段 | 内容与边界 |
+ | --- | --- |
+diff --git a/patches/README_zh.md b/patches/README_zh.md
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -58,7 +58,7 @@
+ 
+ Python 自行启动和清理本地服务。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`、`train_test_id_ranges.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`、`train_test_id_ranges.patch`、`prune_artifact_names.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+@@ -122,6 +122,12 @@
+ 
+ `main_eval.py` 的 summary `ids` 改为升序合并的闭区间，例如 `{1,2,3,4,6,8,9,10}` 输出 `[[1,4],[6,6],[8,10]]`；details 的原始 ID 和顺序、评分顺序与样例总数不变。该增量同时更新说明、测试、`main_eval_v0.10.0.patch` 及合并补丁 `incremental_generation_v0.10.0.patch`；其余历史补丁保留原内容。当前文件已包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
+ 
++## 裁剪模型测试产物命名补丁
++
++`prune_artifact_names.patch` 以应用 `train_test_id_ranges.patch` 后的项目快照为基线，将 `04_test_pruned.sh` 的结果、评分和日志默认名称从 `smoke` 改为 `prune`：结果为 `prune_train_responses.jsonl`，评分前缀为 `prune_train_eval`，日志为 `vllm_prune_${stamp}.log`、`prune_${stamp}.log` 和 `prune_eval_${stamp}.log`。默认完整训练集和评分方法不变。
++
++`SMOKE_RESULTS`、`SMOKE_SELECTION` 和 `TEST_EVAL_PREFIX` 接口保留。旧产物不重命名或删除；如需继续同一训练集的旧生成结果，可显式设置 `SMOKE_RESULTS="$RUN_DIR/smoke_train_responses.jsonl"`，续跑校验仍然生效。历史补丁内容和文件名保持原样。当前文件已包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
++
+ ## 保留的数据集准备补丁
+ 
+ 

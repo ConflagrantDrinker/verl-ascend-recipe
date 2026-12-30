@@ -1,0 +1,503 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -8,25 +8,35 @@
+ 
+ ### 1.1 容器与接口要求
+ 
+-使用已经配套适配 Ascend、DeepSeek-V4 和 verl 评分环境的镜像，通过镜像准备环境，无需在本流程中重新安装训练与推理库：
+-
+-```bash
+-# 先设置为实际可用的镜像地址；本流程不替你选择或升级推理环境。
+-: "${PRUNING_IMAGE:?请设置支持原生 HTTP routed_experts 的镜像地址}"
++默认使用 130 服务器上已实查的 verl 镜像，直接拉取镜像准备环境，无需在本流程中重新安装或升级训练与推理库：
++
++```bash
++export PRUNING_IMAGE="${PRUNING_IMAGE:-quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm}"
+ docker pull "$PRUNING_IMAGE"
+ ```
+ 
+ 按所在主机的设备映射方式启动容器，透传 16 个逻辑 NPU、Ascend 驱动与共享内存，把 `/mnt/share` 按原路径挂载。后续命令在容器内执行。
+ 
+-此前使用的镜像为：
++130 上该镜像的实际版本如下；镜像 tag 可以变化，以下 ID 和 digest 标识本次实查对象：
++
++| 库 | 实际安装版本 | 源码 commit |
++| --- | --- | --- |
++| vLLM | `0.30.0+empty` | `ced6857afa0ea7b2e3f0846a62e1394e90f15607` |
++| vllm-ascend | `0.30.0.post3.dev16+g7ca06f1da` | `7ca06f1da8f95e3870e9b6d26e6218c000894e66` |
++| verl | `0.10.0` | `05d6f0be60126be5237e008369abd837b676bdc2` |
+ 
+ ```text
+-quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm
+-```
+-
+-**不能仅凭这个镜像名称认定它支持新的采集流程。** `--enable-return-routed-experts` 最早出现在 vLLM v0.14.0；本文选择的 HTTP `choices[0].routed_experts` base64 NPY 路径从 v0.22.0 起提供。脚本要求 `vllm >= 0.22.0`、CLI 提供原生开关，并严格检查实际响应；版本号本身不证明 Ascend、DeepSeek-V4 或该镜像已适配。缺少接口时直接报错，不回退到日志补丁。
+-
+-参考 [vLLM v0.35.0 原生路由文档](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/training/rollout_artifacts/routed_experts.md)，本例显式开启 prefix caching，限定 PP1，不启用 DCP/PCP。Ascend 还须有正确恢复逻辑专家 ID 的原生实现，可参考 [vllm-ascend 路由恢复代码](https://github.com/vllm-project/vllm-ascend/blob/999c0686839e555b016e365a183be90ac294e10f/vllm_ascend/ops/fused_moe/routed_experts_capture.py)。本次文件迁移没有在 NPU 上验证所选运行环境。
++Image ID: sha256:0759207ef203f7235f30de7d98b4a43a69322ff1c47008527069da8a9b6d4f15
++RepoDigest: quay.io/ascend/verl@sha256:07b2ea8e19dbcd246678fe0363631193d943caace277c89cdac35e4521774be5
++```
++
++可机读的镜像、版本与源码记录见 [环境参考记录](image_runtime_reference.json)。
++
++生成器启动本地服务时，检查 vLLM 和 vllm-ascend 的基础三元组均为 `0.30.0`，允许 `+empty`、`post`、`dev` 等后缀，并输出两库实际版本；还检查 CLI 开关和实际响应。上述源码 commit 是镜像实查参考，不在运行时强制校验。显式连接外部 `--server-url` 时，客户端不验证远端服务的库版本，须由调用方记录其环境。工具不会自动升级库或回退到 TXT 采集。
++
++本例使用上述 vLLM 0.30 的原生 HTTP 接口：[Chat Completions 协议](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L115)定义 `choices[0].routed_experts` 为 base64 NPY，形状为 `(P+G-1, layers, top-k)`；[同文件的请求字段](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L426)支持 `routed_experts_prompt_start=0`；[HTTP 返回实现](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/serving.py#L1077)序列化路由数组。本流程选择显式开启 prefix caching；这不是 vLLM 0.30 路由接口的强制要求。配置限定 PP1，不启用 DCP/PCP。
++
++该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，处理部分 DP/TP/SP 布局，但没有后续 row-restorer 对 MC2/SP 每个 shard 内 padding、ALLGATHER 保留各 DP 的 SP padding 等布局的全部修复。不能将它视为完全未修复，也不能视为与后续 0.35 实现等价。**本流程尚未在该镜像上完成真实 NPU 验证；接口存在、服务启动和数组 shape 合法，均不足以证明专家 ID 与 token 对齐正确。**
+ 
+ 采集不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或 `TOPK_SAVE_PATH`。模型运行仍需独立满足：支持前三层 256、后四十层 n 专家的异构布局，正确加载 `gate.bias` 到 `e_score_correction_bias`。这些属于模型适配；[bias 参考补丁](patches/deepseek_v4_gate_bias_reference.patch)不是采集补丁，也不会由脚本自动应用。
+ 
+@@ -72,7 +82,7 @@
+ bash "$PROJECT_ROOT/script/01_prepare_gsm8k.sh"
+ ```
+ 
+-数据集下载与处理均使用现有 `util/gsm8k.py`，不再下载另一个脚本。该文件保留 verl v0.10.0 固定提交 `769b3e600203af5257caad7b7cdb4588b75e4e2e` 的官方实现。默认调用 `datasets.load_dataset("openai/gsm8k", "main")`，输出 `$RUN_DIR/data/train.parquet`（7,473 题）和 `test.parquet`（1,319 题）。脚本检查实际 tokenizer 的提示长度，并记录 `data.sha256`。
++数据集下载与处理均使用现有 `util/gsm8k.py`，不再下载另一个脚本。该文件保留 verl v0.10.0 固定提交 `769b3e600203af5257caad7b7cdb4588b75e4e2e` 的官方实现；这是工具基线，与镜像中已安装 verl 的 `05d6f0be...` 提交不同。默认调用 `datasets.load_dataset("openai/gsm8k", "main")`，输出 `$RUN_DIR/data/train.parquet`（7,473 题）和 `test.parquet`（1,319 题）。脚本检查实际 tokenizer 的提示长度，并记录 `data.sha256`。
+ 
+ 使用自有 GSM8K 原始来源：
+ 
+@@ -97,6 +107,7 @@
+ 脚本直接调用 `util/main_generation_server.py`。生成器默认在内部启动 `vllm serve` 子进程，待 `/health` 就绪后逐题请求，结束时清理自身服务。也可直接调用同一个 Python 入口：
+ 
+ ```bash
++source "$PROJECT_ROOT/script/00_config.sh"
+ python3 "$PROJECT_ROOT/util/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+   --output "$RUN_DIR/train_responses.jsonl" --selection null \
+--- /dev/null
++++ b/image_runtime_reference.json
+@@ -0,0 +1,52 @@
++{
++  "schema": "model-pruning-image-runtime-reference-v1",
++  "host": "80.5.25.130",
++  "image": "quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm",
++  "image_id": "sha256:0759207ef203f7235f30de7d98b4a43a69322ff1c47008527069da8a9b6d4f15",
++  "repo_digest": "quay.io/ascend/verl@sha256:07b2ea8e19dbcd246678fe0363631193d943caace277c89cdac35e4521774be5",
++  "packages": {
++    "vllm": {
++      "version": "0.30.0+empty",
++      "source_root": "/vllm",
++      "git_head": "ced6857afa0ea7b2e3f0846a62e1394e90f15607"
++    },
++    "vllm-ascend": {
++      "version": "0.30.0.post3.dev16+g7ca06f1da",
++      "source_root": "/vllm-ascend",
++      "git_head": "7ca06f1da8f95e3870e9b6d26e6218c000894e66"
++    },
++    "verl": {
++      "version": "0.10.0",
++      "source_root": "/verl",
++      "git_head": "05d6f0be60126be5237e008369abd837b676bdc2"
++    }
++  },
++  "tool_upstream_commit": "769b3e600203af5257caad7b7cdb4588b75e4e2e",
++  "local_service_version_check": {
++    "packages": ["vllm", "vllm-ascend"],
++    "required_base_version": "0.30.0",
++    "local_post_dev_suffixes_allowed": true,
++    "git_head_checked_at_runtime": false,
++    "external_server_version_checked_by_client": false
++  },
++  "native_capture": {
++    "endpoint": "/v1/chat/completions",
++    "enable_flag": "--enable-return-routed-experts",
++    "response_field": "choices[0].routed_experts",
++    "encoding": "base64 NPY",
++    "shape": ["prompt_tokens + completion_tokens - 1", "layers", "experts_per_token"],
++    "builtin_ascend_capture_patch": "vllm_ascend/patch/worker/patch_routed_experts_capture.py",
++    "prefix_caching": "Enabled by this workflow; not mandatory for v0.30 capture",
++    "known_uncovered_layouts": [
++      "MC2/SP padding within individual TP shards",
++      "ALLGATHER layouts retaining per-DP SP padding and requiring dp_metadata.local_sizes"
++    ],
++    "npu_token_row_alignment_verified": false
++  },
++  "inspection_scope": "Read-only CPU containers without NPU device mappings: installed distribution metadata and source git HEAD. Git HEAD alone does not prove an unmodified worktree. No inference or full pruning run was executed.",
++  "source_references": [
++    "https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py",
++    "https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py",
++    "https://github.com/vllm-project/vllm-ascend/pull/23661"
++  ]
++}
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -2,9 +2,9 @@
+ 
+ 当前专家采集流程由 `util/main_generation_server.py` 启动 `vllm serve --enable-return-routed-experts`，等待服务就绪后通过 HTTP 响应取得 `choices[0].routed_experts`，再按原始样例 ID 保存响应、汇总频次并裁剪。运行入口直接使用项目 `util/` 下的 Python 文件，脚本不会自动修改已安装的 vLLM、vLLM-Ascend 或 verl。
+ 
+-本方法不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或向模型前向过程插入保存 hook，也不使用 `TOPK_SAVE_PATH`。`vllm-ascend_013.patch` 和 `TOPK_SAVE_PATH` 属于写 rank TXT 的旧流程；私有 `capture_patch.py` 是另一种运行时捕获适配，不能等同于官方原生支持。当前汇总程序不读取 TXT，也不把旧结果缺少的路由记录补成零。
++本方法不额外应用 `vllm-ascend_013.patch`、私有 `capture_patch.py` 或向模型前向过程插入保存 hook，也不使用 `TOPK_SAVE_PATH`。参考镜像中的 vLLM-Ascend `0.30.0.post3.dev16+g7ca06f1da` 自带官方 `vllm_ascend/patch/worker/patch_routed_experts_capture.py`，由库自身加载；“无需额外打采集补丁”不表示库内部没有 monkey patch。`vllm-ascend_013.patch` 和 `TOPK_SAVE_PATH` 属于写 rank TXT 的旧流程；私有 `capture_patch.py` 不能等同于官方原生支持。当前汇总程序不读取 TXT，也不把旧结果缺少的路由记录补成零。
+ 
+-原生采集需要部署版本和实际模型实现都支持返回路由，仅能识别启动参数还不够。客户端会检查返回字段、NPY 整数数组、逻辑专家 ID 范围以及 `(P + G - 1, L, K)` 的完整形状。缺失或不兼容的响应会使当前样例采集失败，不会切换到库补丁采集。
++参考镜像的 vLLM `0.30.0+empty` 已有 HTTP base64 NPY 路由接口。精确镜像和源码提交见 [环境参考记录](../image_runtime_reference.json)。Python 自启时检查两库基础版本均为 `0.30.0` 和所需 CLI；该检查不是源码提交或路由正确性的验收。客户端会检查返回字段、NPY 整数数组、逻辑专家 ID 范围以及 `(P + G - 1, L, K)` 的完整形状。缺失或不兼容的响应会使当前样例采集失败，不会切换到库补丁采集。0.30 尚未包含后续全部 Ascend SP 布局恢复修复，shape 合法不证明每行属于正确 token；详情见上级 README 的版本与限制说明。
+ 
+ ## 官方 v0.10.0 源码到当前工具的补丁
+ 
+@@ -34,7 +34,7 @@
+ 
+ ## 本次采集方式迁移补丁
+ 
+-`native_routed_experts_migration.patch` 记录本次修改前的项目文件到当前文件的差异，供审核 README、脚本、Python 工具和补丁的变化。它的基线是本次保存的旧版项目文件，和上面的“官方 verl 固定提交”不同。
++`native_routed_experts_migration.patch` 保留首次迁移到原生 HTTP 采集时的历史差异，供审核当时 README、脚本、Python 工具和补丁的变化。它的基线是首次迁移前保存的旧版项目文件，和上面的“官方 verl 固定提交”不同；后续服务回迁和镜像版本对齐分别记录在下面的补丁中。
+ 
+ 迁移后的数据流如下：
+ 
+@@ -58,7 +58,13 @@
+ 
+ Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，先应用它，再应用 `generation_service_startup.patch`。直接从官方 verl 固定提交复现两个 Python 工具时，使用已更新的官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`。直接从官方 verl 固定提交复现两个 Python 工具时，使用已更新的官方基线补丁即可。
++
++## 镜像 0.30 版本对齐补丁
++
++`image030_runtime_alignment.patch` 的基线是服务启动回迁完成后的项目快照，记录本次双库 0.30 发行版本检查、README 与工具说明、环境参考记录、测试，以及官方基线补丁的更新。它不修改或升级镜像中的 vLLM、vLLM-Ascend，也不回移后续 SP 路由恢复实现。当前项目已包含修改，无需再次应用；用于其他工作副本时先核对基线并执行 `git apply --check`。
++
++上述三份项目迁移补丁均保留各自历史基线；只有 `main_generation_server_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 持续更新到当前工具。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
+ 
+ ## 保留的数据集准备补丁
+ 
+--- a/patches/incremental_generation_v0.10.0.patch
++++ b/patches/incremental_generation_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,957 @@
++@@ -11,183 +11,977 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -163,26 +163,46 @@
+ +        executable = shutil.which("vllm")
+ +        if executable is None:
+ +            raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
+-+        try:
+-+            version = importlib.metadata.version("vllm")
+-+        except importlib.metadata.PackageNotFoundError as exc:
+-+            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
+-+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+-+        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
+-+            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
+-+        # This check establishes interface availability, not correct token/row
+-+        # restoration in a particular vllm-ascend version or parallel layout.
+++        versions = {}
+++        for distribution in ("vllm", "vllm-ascend"):
+++            try:
+++                versions[distribution] = importlib.metadata.version(distribution)
+++            except importlib.metadata.PackageNotFoundError as exc:
+++                raise RuntimeError(
+++                    f"Cannot identify the installed {distribution} distribution; "
+++                    "this workflow requires both vllm and vllm-ascend in the 0.30.0 series"
+++                ) from exc
+++        for distribution, version in versions.items():
+++            print(f"{distribution}={version}", flush=True)
+++        for distribution, version in versions.items():
+++            match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+++            if not match or tuple(map(int, match.groups())) != (0, 30, 0):
+++                raise RuntimeError(
+++                    f"Require {distribution} in the 0.30.0 distribution series; found {version}. "
+++                    "Use the prepared 130-image environment for this workflow"
+++                )
+++        # Distribution metadata identifies a release series, not a source
+++        # commit or correct row/token restoration in a parallel layout.
+ +        result = subprocess.run(
+ +            [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
+ +            stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
+ +        )
+++        # Prefix caching is a workflow choice, not a vLLM 0.30 requirement.
+ +        flags = ["--enable-prefix-caching"]
+ +        if self.args.capture_routed_experts:
+ +            flags.append("--enable-return-routed-experts")
+ +        missing = [flag for flag in flags if flag not in result.stdout]
+ +        if missing:
+ +            raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
+-+        print(f"vllm={version}", flush=True)
+++        print(
+++            "Checks cover distribution version series and CLI flags only; "
+++            "they do not verify source commits or routed-row/token alignment.", flush=True,
+++        )
+++        if self.args.capture_routed_experts:
+++            print(
+++                "Capture limitation: 0.30 includes the official capture patch but not all later "
+++                "Ascend row-restorer fixes; response validation does not prove token alignment.", flush=True,
+++            )
+ +        command = [
+ +            executable, "serve", self.model_path,
+ +            "--host", "127.0.0.1", "--port", str(self.port),
+--- a/patches/main_generation_server_v0.10.0.patch
++++ b/patches/main_generation_server_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,957 @@
++@@ -11,183 +11,977 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -163,26 +163,46 @@
+ +        executable = shutil.which("vllm")
+ +        if executable is None:
+ +            raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
+-+        try:
+-+            version = importlib.metadata.version("vllm")
+-+        except importlib.metadata.PackageNotFoundError as exc:
+-+            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
+-+        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+-+        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
+-+            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
+-+        # This check establishes interface availability, not correct token/row
+-+        # restoration in a particular vllm-ascend version or parallel layout.
+++        versions = {}
+++        for distribution in ("vllm", "vllm-ascend"):
+++            try:
+++                versions[distribution] = importlib.metadata.version(distribution)
+++            except importlib.metadata.PackageNotFoundError as exc:
+++                raise RuntimeError(
+++                    f"Cannot identify the installed {distribution} distribution; "
+++                    "this workflow requires both vllm and vllm-ascend in the 0.30.0 series"
+++                ) from exc
+++        for distribution, version in versions.items():
+++            print(f"{distribution}={version}", flush=True)
+++        for distribution, version in versions.items():
+++            match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+++            if not match or tuple(map(int, match.groups())) != (0, 30, 0):
+++                raise RuntimeError(
+++                    f"Require {distribution} in the 0.30.0 distribution series; found {version}. "
+++                    "Use the prepared 130-image environment for this workflow"
+++                )
+++        # Distribution metadata identifies a release series, not a source
+++        # commit or correct row/token restoration in a parallel layout.
+ +        result = subprocess.run(
+ +            [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
+ +            stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
+ +        )
+++        # Prefix caching is a workflow choice, not a vLLM 0.30 requirement.
+ +        flags = ["--enable-prefix-caching"]
+ +        if self.args.capture_routed_experts:
+ +            flags.append("--enable-return-routed-experts")
+ +        missing = [flag for flag in flags if flag not in result.stdout]
+ +        if missing:
+ +            raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
+-+        print(f"vllm={version}", flush=True)
+++        print(
+++            "Checks cover distribution version series and CLI flags only; "
+++            "they do not verify source commits or routed-row/token alignment.", flush=True,
+++        )
+++        if self.args.capture_routed_experts:
+++            print(
+++                "Capture limitation: 0.30 includes the official capture patch but not all later "
+++                "Ascend row-restorer fixes; response validation does not prove token alignment.", flush=True,
+++            )
+ +        command = [
+ +            executable, "serve", self.model_path,
+ +            "--host", "127.0.0.1", "--port", str(self.port),
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -17,7 +17,11 @@
+ 
+ 02 默认 VLLM_PORT=8000，04 默认 8001；服务只监听 127.0.0.1。Python 要求端口空闲，为本次服务创建专属进程组；正常完成、异常退出和 INT/TERM 均清理本次进程组。SERVER_START_TIMEOUT 默认 1800 秒。显式传入 --server-url 才连接外部服务，Python 不管理该外部服务；02/04 的默认流程不传该参数。
+ 
+-环境预检要求 vLLM 至少 0.22.0 且 help 中存在原生路由开关。这只是 base64 NPY HTTP 格式的最低条件，不证明 Ascend、DeepSeek-V4 和并行布局适配已验证。首题缺少路由、shape 不符或专家 ID 越界会失败，不会提交该题。当前方法保持 prefix caching 开启；不要沿用旧方法关闭它的设置。PP 限定为 1，PCP/DCP 使用默认 1；不能在容器外另行打开本方法未支持的上下文并行。模型的 43 层、256 专家、每 token 6 专家、前三层 hash 是本例的校验契约，换模型时须同步修改结构参数和重建适配。
++本流程以 `quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm` 为参考镜像。130 上实查的 vLLM 为 `0.30.0+empty`，vLLM-Ascend 为 `0.30.0.post3.dev16+g7ca06f1da`；精确提交和镜像身份见 [环境参考记录](../image_runtime_reference.json)。Python 自启服务前要求两库发行版本的基础三元组均为 `0.30.0`，允许本镜像的 local/post/dev 后缀，并检测 CLI 选项。该检查不核验源码提交，也不证明专家行与 token 的归属正确；显式外部服务模式由调用方核对服务端环境。
++
++该 0.30 版本已自带官方 `patch_routed_experts_capture.py`，无需另打旧 TXT 采集补丁；它仍缺少后续针对 MC2/SP shard 内 padding 和保留 DP-SP padding 的 ALLGATHER 布局恢复。首题缺少路由、shape 不符或专家 ID 越界会失败，不会提交该题；这些校验通过也不足以排除 token 错位。本次未做 NPU 路由对齐验收，不能将上述配置视为 0.35 全部修复的替代。
++
++prefix caching 在本流程中显式开启，是本流程选择，并非 0.30 原生采集强制要求。PP 限定为 1，PCP/DCP 使用默认 1；不能在容器外另行打开本方法未支持的上下文并行。模型的 43 层、256 专家、每 token 6 专家、前三层 hash 是本例的校验契约，换模型时须同步修改结构参数和重建适配。
+ 
+ EP 不是额外再乘一次的设备维度：默认 TP2×DP8 使用 16 个设备，专家并行组覆盖这 16 个设备。裁剪后的学习型层专家数必须适合目标后端的 EP 分片。比如 Top8 通常应将测试拓扑同步改为 `NPU_COUNT=8 TP_SIZE=2 DP_SIZE=4 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`，不能沿用 EP16。这里只说明本例布局；实际支持仍取决于模型实现和目标 vLLM-Ascend 版本。
+ 
+--- a/tests/test_generation_service.py
++++ b/tests/test_generation_service.py
+@@ -65,21 +65,63 @@
+         self.assertEqual(service.log_path.parent, Path(args.output).resolve().parent)
+         self.assertTrue(service.log_path.name.startswith("results.vllm."))
+ 
+-    def test_command_contains_native_capture_and_existing_serving_options(self):
++    def test_command_accepts_actual_development_suffixes_and_preserves_serving_options(self):
+         with tempfile.TemporaryDirectory() as directory:
+             args = arguments(Path(directory), "--capture-routed-experts")
+             service = generation.LocalVllmService(args, "/model")
+             help_result = types.SimpleNamespace(stdout="--enable-prefix-caching --enable-return-routed-experts")
++            versions = {"vllm": "0.30.0+empty", "vllm-ascend": "0.30.0.post3.dev16+g7ca06f1da"}
+             with mock.patch.object(generation.shutil, "which", return_value="/bin/vllm"), \
+-                    mock.patch.object(generation.importlib.metadata, "version", return_value="0.30.0+empty"), \
+-                    mock.patch.object(generation.subprocess, "run", return_value=help_result):
++                    mock.patch.object(generation.importlib.metadata, "version", side_effect=versions.__getitem__) as metadata, \
++                    mock.patch.object(generation.subprocess, "run", return_value=help_result), \
++                    mock.patch("builtins.print") as printed:
+                 command = service._command()
++            self.assertEqual(metadata.call_args_list, [mock.call("vllm"), mock.call("vllm-ascend")])
++            output = "\n".join(str(call.args[0]) for call in printed.call_args_list)
++            for distribution, version in versions.items():
++                self.assertIn(f"{distribution}={version}", output)
++            self.assertIn("do not verify source commits or routed-row/token alignment", output)
++            self.assertIn("0.30 includes the official capture patch", output)
++            self.assertIn("response validation does not prove token alignment", output)
+             self.assertEqual(command[:3], ["/bin/vllm", "serve", "/model"])
+             for flag in ("--enable-expert-parallel", "--trust-remote-code", "--enforce-eager",
+                          "--enable-prefix-caching", "--enable-return-routed-experts"):
+                 self.assertIn(flag, command)
+             self.assertEqual(command[command.index("--dtype") + 1], "bfloat16")
+             self.assertEqual(command[command.index("--load-format") + 1], "safetensors")
++
++    def test_other_distribution_series_reject_before_cli_probe(self):
++        cases = (
++            ("vllm", "0.35.0"), ("vllm-ascend", "0.35.0"),
++            ("vllm", "0.30.1"), ("vllm-ascend", "0.29.0.post1"),
++            ("vllm", "unknown"),
++        )
++        with tempfile.TemporaryDirectory() as directory:
++            service = generation.LocalVllmService(arguments(Path(directory)), "/model")
++            for distribution, version in cases:
++                with self.subTest(distribution=distribution, version=version):
++                    versions = {"vllm": "0.30.0", "vllm-ascend": "0.30.0"}
++                    versions[distribution] = version
++                    with mock.patch.object(generation.shutil, "which", return_value="/bin/vllm"), \
++                            mock.patch.object(generation.importlib.metadata, "version", side_effect=versions.__getitem__), \
++                            mock.patch.object(generation.subprocess, "run") as cli_probe:
++                        with self.assertRaisesRegex(RuntimeError, f"Require {distribution} in the 0[.]30[.]0"):
++                            service._command()
++                        cli_probe.assert_not_called()
++
++    def test_missing_distribution_rejects_before_cli_probe(self):
++        with tempfile.TemporaryDirectory() as directory:
++            service = generation.LocalVllmService(arguments(Path(directory)), "/model")
++            for distribution in ("vllm", "vllm-ascend"):
++                with self.subTest(distribution=distribution):
++                    missing = generation.importlib.metadata.PackageNotFoundError(distribution)
++                    values = [missing] if distribution == "vllm" else ["0.30.0", missing]
++                    with mock.patch.object(generation.shutil, "which", return_value="/bin/vllm"), \
++                            mock.patch.object(generation.importlib.metadata, "version", side_effect=values), \
++                            mock.patch.object(generation.subprocess, "run") as cli_probe:
++                        with self.assertRaisesRegex(RuntimeError, f"Cannot identify the installed {distribution}"):
++                            service._command()
++                        cli_probe.assert_not_called()
+ 
+ 
+ @unittest.skipUnless(os.name == "posix", "Local service ownership uses Linux/POSIX process groups")
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -2,13 +2,25 @@
+ 
+ 本说明对应 [main_generation_server.py](main_generation_server.py) 和 [main_eval.py](main_eval.py)。生成器默认自行启动并管理 `vllm serve` 子进程，通过原生 HTTP 逐题保存唯一回答，并归档该请求的 `routed_experts` 返回。显式传入 `--server-url` 时连接外部已有服务。生成器使用 argparse；评测器继续使用已安装 verl 的 Hydra `evaluation` 配置，两者参数格式不同。
+ 
+-`gsm8k.py` 保持 verl v0.10.0 提交 `769b3e600203af5257caad7b7cdb4588b75e4e2e` 的官方原版。生成器不再通过 verl/Ray rollout 启动服务；该来源提交也不表示 vLLM 服务版本。
++`gsm8k.py` 保持 verl v0.10.0 提交 `769b3e600203af5257caad7b7cdb4588b75e4e2e` 的官方原版。它是项目内工具的来源基线，与镜像中已安装 verl 的 commit 分开记录。生成器不通过 verl/Ray rollout 启动服务。
+ 
+ ## 1 服务前提与数据准备
+ 
+-执行环境须支持以下完整组合：原生 `--enable-return-routed-experts` 开关、非流式 Chat Completions 的 base64 NPY 返回、DeepSeek-V4 的全部 MoE 层路由，以及实际部署的 Ascend 后端。只有开关存在，不能证明模型和后端已经实现返回；缺少合法路由时本工具直接报错。
+-
+-生成器自启服务时开启 prefix caching，使用 PP1、DCP1、PCP1。服务参数与版本条件见 [上级 README](../README_zh.md)、[工具说明](README_zh.md) 和 `script/02_collect_experts.sh`。不要沿用旧采集方案禁用 prefix caching 的参数，也不能仅凭旧 v0.10.0 镜像名认定原生接口可用。显式连接外部服务时，调用方须自行保证这些启动选项。
++本流程默认镜像为 130 上已实查的 `quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm`，镜像 ID 与 RepoDigest 见 [上级 README 第 1.1 节](../README_zh.md#11-容器与接口要求)。对应实际版本为：
++
++| 库 | 安装版本 | 源码 commit |
++| --- | --- | --- |
++| vLLM | `0.30.0+empty` | `ced6857afa0ea7b2e3f0846a62e1394e90f15607` |
++| vllm-ascend | `0.30.0.post3.dev16+g7ca06f1da` | `7ca06f1da8f95e3870e9b6d26e6218c000894e66` |
++| verl | `0.10.0` | `05d6f0be60126be5237e008369abd837b676bdc2` |
++
++生成器自启服务时检查 vLLM、vllm-ascend 基础三元组均为 `0.30.0`，允许 `+empty`、`post`、`dev` 等后缀，输出两库实际版本并检查 CLI 开关。上表 commit 作为实查参考，不在运行时强制校验。显式 `--server-url` 模式不检查远端服务的库版本，须由调用方记录环境；工具不升级库。
++
++接口以该 vLLM 0.30 的 [Chat Completions 协议](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L115)和[HTTP 返回实现](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/serving.py#L1077)为依据：开启 `--enable-return-routed-experts` 后可在非流式返回中读取 base64 NPY，设置 `routed_experts_prompt_start=0` 获取全部 prompt 路由，shape 为 `(P+G-1, layers, top-k)`。缺少合法路由时本工具直接报错。
++
++生成器自启服务时选择开启 prefix caching，使用 PP1、DCP1、PCP1；prefix caching 不是 vLLM 0.30 路由接口的强制要求。服务参数见 [上级 README](../README_zh.md)、[工具说明](README_zh.md) 和 `script/02_collect_experts.sh`。显式连接外部服务时，调用方须自行保证本流程的启动选项。
++
++该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，并非完全没有布局修复；但它未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，不能视为与后续 0.35 等价。本流程未在该镜像上完成真实 NPU 验证，开关存在、接口返回和 shape 合法均不足以证明专家 ID 与 token 对齐。
+ 
+ 本方案不安装 TXT 路由采集补丁，不使用私有 `capture_patch.py`，不依赖 `TOPK_SAVE_PATH`。启动和 warmup 不属于某条已提交题目的响应，因此不被频次工具扫描，无须清除或合并 warmup TXT。
+ 
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -16,7 +16,21 @@
+ 
+ 示例命令在 Linux 容器中执行。模型必须受当前代码的 DeepSeek-V4-Flash 结构支持：43 个 MoE 层，每层原始 256 专家、每 token 6 专家，前 3 层为 hash routing，其余为 learned routing。BF16 权重、异构 `num_experts_per_layer`、gate bias 等还须得到实际推理后端支持。
+ 
+-原生采集服务必须同时支持命令行开关、非流式 HTTP base64 NPY 返回和实际模型/Ascend 后端的路由恢复。开启 prefix caching，使用 PP1、DCP1、PCP1。仅旧镜像名或开关可见不能证明整个组合可运行；后端未返回合法路由时工具停止，不降级到 TXT。
++本流程默认使用 130 上已实查的镜像 `quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm`，镜像 ID 与 RepoDigest 见 [上级 README 第 1.1 节](../README_zh.md#11-容器与接口要求)。实际库版本如下：
++
++| 库 | 安装版本 | 源码 commit |
++| --- | --- | --- |
++| vLLM | `0.30.0+empty` | `ced6857afa0ea7b2e3f0846a62e1394e90f15607` |
++| vllm-ascend | `0.30.0.post3.dev16+g7ca06f1da` | `7ca06f1da8f95e3870e9b6d26e6218c000894e66` |
++| verl | `0.10.0` | `05d6f0be60126be5237e008369abd837b676bdc2` |
++
++项目内 `gsm8k.py` 的官方来源基线仍为 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，与镜像中已安装 verl 的 commit 分开记录。
++
++生成器自启服务时检查 vLLM 与 vllm-ascend 基础三元组均为 `0.30.0`，允许本表的 `+empty`、`post`、`dev` 等后缀，输出实际版本，并检查 CLI 开关。源码 commit 只作实查参考，不在运行期强校验；显式 `--server-url` 模式不检查远端库版本。工具不升级依赖。
++
++原生采集使用该 vLLM 0.30 的 [Chat Completions 协议](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/protocol.py#L115)和[HTTP 返回实现](https://github.com/vllm-project/vllm/blob/ced6857afa0ea7b2e3f0846a62e1394e90f15607/vllm/entrypoints/openai/chat_completion/serving.py#L1077)：非流式返回 base64 NPY，`routed_experts_prompt_start=0` 返回完整 prompt 路由，shape 为 `(P+G-1, layers, top-k)`。本流程选择开启 prefix caching，并使用 PP1、DCP1、PCP1；prefix caching 不是 0.30 路由接口的强制要求。
++
++该 vllm-ascend 已有[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，包含部分布局修复，但未覆盖后续 row-restorer 对 MC2/SP shard 内 padding、ALLGATHER 保留 DP-SP padding 等布局的全部修复，与后续 0.35 实现不等价。本流程尚未进行该镜像上的真实 NPU 验证；开关存在、接口返回和 shape 合法不能证明 token 对齐。后端未返回合法路由时工具停止，不降级到 TXT，也不另打旧 TXT 或私有采集补丁。
+ 
+ ```bash
+ export PROJECT_ROOT=/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large
+@@ -131,7 +145,7 @@
+ 
+ 自启服务固定开启 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching。采集模式额外启用 `--enable-return-routed-experts`。先完成数据与 checkpoint 校验，再决定是否需要服务；所有选中 ID 已完成时不启动 vLLM。有待生成样例时先检查端口空闲，再启动独立进程组，检测启动超时和提前退出。正常结束、异常或 INT/TERM 均清理自身进程组。
+ 
+-若需连接已经运行的服务，显式传入 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 与该服务一致。此模式不负责外部服务的启动、停止或命令行参数，调用方须自行开启采集所需的原生路由、prefix caching 等选项。
++若需连接已经运行的服务，显式传入 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 与该服务一致。此模式不负责外部服务的启动、停止或命令行参数，调用方须自行保证原生路由返回，并按本流程选择启用 prefix caching 等选项。
+ 
+ 每题固定 `n=1, stream=false`，只允许一个请求在途。唯一回答追加并 `flush + fsync` 后才开始下一题。设置 seed 不保证跨后端、拓扑和版本的逐位一致性。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`。
+ 
+--- a/util/main_generation_server.py
++++ b/util/main_generation_server.py
+@@ -120,26 +120,46 @@
+         executable = shutil.which("vllm")
+         if executable is None:
+             raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
+-        try:
+-            version = importlib.metadata.version("vllm")
+-        except importlib.metadata.PackageNotFoundError as exc:
+-            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
+-        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+-        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
+-            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
+-        # This check establishes interface availability, not correct token/row
+-        # restoration in a particular vllm-ascend version or parallel layout.
++        versions = {}
++        for distribution in ("vllm", "vllm-ascend"):
++            try:
++                versions[distribution] = importlib.metadata.version(distribution)
++            except importlib.metadata.PackageNotFoundError as exc:
++                raise RuntimeError(
++                    f"Cannot identify the installed {distribution} distribution; "
++                    "this workflow requires both vllm and vllm-ascend in the 0.30.0 series"
++                ) from exc
++        for distribution, version in versions.items():
++            print(f"{distribution}={version}", flush=True)
++        for distribution, version in versions.items():
++            match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
++            if not match or tuple(map(int, match.groups())) != (0, 30, 0):
++                raise RuntimeError(
++                    f"Require {distribution} in the 0.30.0 distribution series; found {version}. "
++                    "Use the prepared 130-image environment for this workflow"
++                )
++        # Distribution metadata identifies a release series, not a source
++        # commit or correct row/token restoration in a parallel layout.
+         result = subprocess.run(
+             [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
+             stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
+         )
++        # Prefix caching is a workflow choice, not a vLLM 0.30 requirement.
+         flags = ["--enable-prefix-caching"]
+         if self.args.capture_routed_experts:
+             flags.append("--enable-return-routed-experts")
+         missing = [flag for flag in flags if flag not in result.stdout]
+         if missing:
+             raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
+-        print(f"vllm={version}", flush=True)
++        print(
++            "Checks cover distribution version series and CLI flags only; "
++            "they do not verify source commits or routed-row/token alignment.", flush=True,
++        )
++        if self.args.capture_routed_experts:
++            print(
++                "Capture limitation: 0.30 includes the official capture patch but not all later "
++                "Ascend row-restorer fixes; response validation does not prove token alignment.", flush=True,
++            )
+         command = [
+             executable, "serve", self.model_path,
+             "--host", "127.0.0.1", "--port", str(self.port),

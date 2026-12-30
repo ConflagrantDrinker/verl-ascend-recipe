@@ -1,0 +1,259 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -65,7 +65,7 @@
+ export RUN_DIR=/mnt/share/m00955517/outputs/model-pruning/gsm8k-native-top16-run01
+ ```
+ 
+-`SOURCE_MODEL`、`RUN_DIR` 必须非空，没有默认值。首次采集使用新的 `RUN_DIR`。`00_config.sh` 仅保留 `PROJECT_ROOT`、`UTIL_DIR`、`SOURCE_MODEL`、`RUN_DIR`、`DATA_DIR`；其余参数在各阶段脚本设置，可通过同名环境变量覆盖。
++`SOURCE_MODEL`、`RUN_DIR` 必须非空，没有默认值。首次采集使用新的 `RUN_DIR`。`00_config.sh` 仅保留 `PROJECT_ROOT`、`UTIL_DIR`、`SOURCE_MODEL`、`RUN_DIR`、`DATA_DIR`；其余参数在各阶段脚本设置，可通过同名环境变量覆盖。当前镜像的原生路由采集要求 V2 Model Runner，因此 `02` 固定设置 `VLLM_USE_V2_MODEL_RUNNER=1`。
+ 
+ | 阶段 | 主要可覆盖参数 |
+ | --- | --- |
+@@ -108,6 +108,7 @@
+ 
+ ```bash
+ source "$PROJECT_ROOT/script/00_config.sh"
++export VLLM_USE_V2_MODEL_RUNNER=1
+ python3 "$PROJECT_ROOT/util/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+   --output "$RUN_DIR/train_responses.jsonl" --selection null \
+@@ -123,7 +124,7 @@
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-生成器自启服务时固定使用本机 `127.0.0.1`，启用 BF16、safetensors、`trust_remote_code`、eager、prefix caching 和 expert parallel；采集模式额外传入 `--enable-return-routed-experts`。服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。逐题请求意味着 DP8 不代表同时生成 8 题。设备数须等于 TP×DP×PP，实际通信配置仍须符合所在主机环境。
++生成器自启服务时固定使用本机 `127.0.0.1`，启用 BF16、safetensors、`trust_remote_code`、eager、prefix caching 和 expert parallel；采集模式额外传入 `--enable-return-routed-experts`。`02` 导出的 `VLLM_USE_V2_MODEL_RUNNER=1` 会经 Python 继承给 vLLM 子进程；直接调用 Python 时也须设置该变量，外部服务模式须由服务启动方设置。服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。逐题请求意味着 DP8 不代表同时生成 8 题。设备数须等于 TP×DP×PP，实际通信配置仍须符合所在主机环境。
+ 
+ 生成器先验证数据集、checkpoint 和已提交路由；没有待生成样例时直接结束，不启动服务。有待生成样例时检查端口空闲，检测服务提前退出和启动超时，再等待 HTTP 就绪。它仅管理自身启动的进程组，正常结束、异常或收到中断信号时清理该组。显式传入 `--server-url http://127.0.0.1:8000` 可连接外部已有服务，此模式不启动或终止服务，调用方须自行保证启动参数满足采集要求。
+ 
+--- a/script/02_collect_experts.sh
++++ b/script/02_collect_experts.sh
+@@ -3,6 +3,7 @@
+ source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+ 
+ # Native HTTP routes replace the old patched forward-pass text logger.
++export VLLM_USE_V2_MODEL_RUNNER=1
+ export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"
+ export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"
+ export RESUME_PATH="${RESUME_PATH:-null}"
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -80,7 +80,7 @@
+ 
+ ## 02_collect_experts.sh
+ 
+-本阶段由 main_generation_server.py 完成数据集与断点校验、启动原模型 vLLM 服务、等待就绪、逐题采集和退出清理。没有待生成样例时跳过服务启动。采集结束并停止本次服务后，继续离线检查产物和统计准确率。
++本阶段由 main_generation_server.py 完成数据集与断点校验、启动原模型 vLLM 服务、等待就绪、逐题采集和退出清理。当前镜像的原生路由采集要求 V2 Model Runner，本脚本固定导出 `VLLM_USE_V2_MODEL_RUNNER=1`，Python 及其 vLLM 子进程会继承该设置。没有待生成样例时跳过服务启动。采集结束并停止本次服务后，继续离线检查产物和统计准确率。
+ 
+ | 行号 | 原始行 | 说明 |
+ | --- | --- | --- |
+@@ -88,72 +88,73 @@
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+ | 3 | <code>source &quot;$(dirname -- &quot;${BASH_SOURCE[0]}&quot;)/00_config.sh&quot;</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+ | 5 | <code># Native HTTP routes replace the old patched forward-pass text logger.</code> | 注释：通过 HTTP 原生返回路由，替代原先在前向中打补丁写文本的方式。 |
+-| 6 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
+-| 7 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
+-| 8 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
+-| 9 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
+-| 11 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
+-| 12 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+-| 13 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+-| 14 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
+-| 15 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
+-| 16 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
+-| 17 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+-| 18 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+-| 19 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 20 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 21 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 22 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 23 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 24 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 25 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
+-| 26 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 27 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 28 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 29 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 31 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 32 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 33 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
+-| 34 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 36 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
+-| 37 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
+-| 38 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 39 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
+-| 40 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 41 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+-| 42 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 43 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
+-| 44 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+-| 45 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 46 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+-| 47 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+-| 48 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+-| 49 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+-| 50 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
+-| 51 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+-| 52 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
+-| 53 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 54 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
+-| 55 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
+-| 56 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
+-| 57 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
+-| 58 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
+-| 59 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
+-| 60 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
+-| 61 | <code>)</code> | 结束参数数组。 |
+-| 62 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
+-| 63 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
+-| 64 | <code>fi</code> | 结束条件分支。 |
+-| 65 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
+-| 66 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 68 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
+-| 69 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
+-| 70 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
+-| 71 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 72 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 73 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 74 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 75 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 6 | <code>export VLLM_USE_V2_MODEL_RUNNER=1</code> | 固定启用当前镜像原生路由采集所要求的 V2 Model Runner；Python 与其启动的 vLLM 子进程继承该环境变量。 |
++| 7 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
++| 8 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
++| 9 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
++| 10 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
++| 12 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
++| 13 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
++| 14 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
++| 15 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
++| 16 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
++| 17 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
++| 18 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
++| 19 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
++| 20 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
++| 21 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
++| 22 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 23 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 24 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 25 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 26 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
++| 27 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 28 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 29 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 30 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 32 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 33 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 34 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
++| 35 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 37 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
++| 38 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
++| 39 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 40 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
++| 41 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 42 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 43 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 44 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
++| 45 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 46 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 47 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 48 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 49 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 50 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 51 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
++| 52 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 53 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
++| 54 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 55 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
++| 56 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
++| 57 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
++| 58 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
++| 59 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
++| 60 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
++| 61 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
++| 62 | <code>)</code> | 结束参数数组。 |
++| 63 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
++| 64 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
++| 65 | <code>fi</code> | 结束条件分支。 |
++| 66 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
++| 67 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 69 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
++| 70 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
++| 71 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
++| 72 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 73 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 74 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 75 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 76 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ 
+ ## 03_prune_model.sh
+ 
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -100,6 +100,7 @@
+ 生成器默认根据 `--model` 在内部启动 `vllm serve` 子进程，等待 HTTP `/health` 就绪后逐题推理，并在返回前清理自身启动的服务进程组。配套 `02_collect_experts.sh` 只向该 Python 入口传参并运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
+ 
+ ```bash
++export VLLM_USE_V2_MODEL_RUNNER=1
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+   --served-model-name pruning-model --server-port 8000 \
+@@ -143,7 +144,7 @@
+ | `--max-num-batched-tokens / --max-num-seqs` | `1024 / 48` | 服务调度上限 |
+ | `--gpu-memory-utilization` | `0.8` | vLLM 设备内存预算比例 |
+ 
+-自启服务固定开启 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching。采集模式额外启用 `--enable-return-routed-experts`。先完成数据与 checkpoint 校验，再决定是否需要服务；所有选中 ID 已完成时不启动 vLLM。有待生成样例时先检查端口空闲，再启动独立进程组，检测启动超时和提前退出。正常结束、异常或 INT/TERM 均清理自身进程组。
++自启服务固定开启 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching。采集模式额外启用 `--enable-return-routed-experts`。当前镜像要求原生路由采集使用 V2 Model Runner：`02_collect_experts.sh` 固定导出 `VLLM_USE_V2_MODEL_RUNNER=1`；直接调用 Python 也须设置该变量，它会被 vLLM 子进程继承。先完成数据与 checkpoint 校验，再决定是否需要服务；所有选中 ID 已完成时不启动 vLLM。有待生成样例时先检查端口空闲，再启动独立进程组，检测启动超时和提前退出。正常结束、异常或 INT/TERM 均清理自身进程组。
+ 
+ 若需连接已经运行的服务，显式传入 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 与该服务一致。此模式不负责外部服务的启动、停止或命令行参数，调用方须自行保证原生路由返回，并按本流程选择启用 prefix caching 等选项。
+ 
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -42,6 +42,7 @@
+ 直接调用生成器；无需先单独启动服务：
+ 
+ ```bash
++export VLLM_USE_V2_MODEL_RUNNER=1
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" \
+   --model "$SOURCE_MODEL" \
+@@ -59,7 +60,7 @@
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-`--model` 同时用于启动服务和记录源模型绝对路径。设备数须等于 TP×DP×PP；设备可见性仍通过外部 `ASCEND_RT_VISIBLE_DEVICES` 设置。自启服务固定监听 `127.0.0.1`，启用 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching；采集模式额外启用 `--enable-return-routed-experts`。`--server-log` 可省略，默认在 output 邻近目录生成时间戳日志。
++`--model` 同时用于启动服务和记录源模型绝对路径。设备数须等于 TP×DP×PP；设备可见性仍通过外部 `ASCEND_RT_VISIBLE_DEVICES` 设置。自启服务固定监听 `127.0.0.1`，启用 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching；采集模式额外启用 `--enable-return-routed-experts`。当前镜像的原生路由采集要求 `VLLM_USE_V2_MODEL_RUNNER=1`，配套 `02_collect_experts.sh` 固定导出该变量；直接调用 Python 时也须设置，由 vLLM 子进程继承。`--server-log` 可省略，默认在 output 邻近目录生成时间戳日志。
+ 
+ 生成器先验证数据与已有结果，确认有待生成样例后才检查端口并启动服务。它等待 `/health` 成功，检测提前退出和启动超时；正常结束、异常、INT/TERM 时仅清理自身启动的进程组。选中样例已全部完成时直接结束，不启动 vLLM。
+ 
+@@ -143,6 +144,7 @@
+ 再次运行同一命令，`--output` 的已有完整记录自动成为 checkpoint。可调整 selection，也可导入旧文件到新输出：
+ 
+ ```bash
++export VLLM_USE_V2_MODEL_RUNNER=1
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+   --served-model-name pruning-model --server-port 8000 \
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -58,7 +58,7 @@
+ 
+ Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+@@ -76,6 +76,12 @@
+ 
+ `full_test_default.patch` 以 Top16 默认值和重建器重命名完成后的项目快照为基线，将 `04_test_pruned.sh` 的 `SMOKE_SELECTION` 默认值从 `:8` 改为 `null`，同步 README 和逐行说明。默认测试完整 `test.parquet`；仍可显式设置 `SMOKE_SELECTION=:8` 等范围。当前文件已经包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
+ 
++## 采集启用 V2 Model Runner 补丁
++
++`collection_v2_runner.patch` 以默认完整测试集修改完成后的项目快照为基线，在 `02_collect_experts.sh` 中显式设置 `export VLLM_USE_V2_MODEL_RUNNER=1`，同步逐行说明和直接调用生成器的采集示例。当前镜像的 vLLM-Ascend 要求原生路由返回使用 V2 Model Runner；Shell 导出的变量会由 Python 和其启动的 vLLM 子进程继承，无需修改 Python 或向库额外打补丁。此设置解决对应的启动配置校验错误，不代表已经验证模型推理或路由正确性。
++
++当前文件已经包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
++
+ ## 保留的数据集准备补丁
+ 
+ | 补丁 | 历史修改 | 使用边界 |

@@ -1,0 +1,387 @@
+diff --git a/README_gsm8k_single_node.md b/README_gsm8k_single_node.md
+--- a/README_gsm8k_single_node.md
++++ b/README_gsm8k_single_node.md
+@@ -197,6 +197,8 @@
+ 
+ 评分仍使用 verl Hydra 形式，并按 `data_source` 调用规则评分。它默认评分结果文件里的所有记录；例如导入的 7 虽不在本次选择中，也会进入该文件的准确率。裁剪统计则严格限定 `COLLECTION_SELECTION`。准确率总结中的路由引用数量不代表评分器验证了原生路由；路由完整性由 `check_pruning_artifacts.py generation --require-routes` 和频次工具检查。
+ 
++评分汇总的 `ids` 按升序合并为闭区间，例如 `[1,2,3,4,6,8,9,10]` 输出 `[[1,4],[6,6],[8,10]]`，两端均包含，单个 ID 表示为 `[id,id]`，空结果为 `[]`。控制台和 summary JSON 使用相同格式；逐题 details 中的 `id` 和记录顺序保持不变。
++
+ ## 3. 频次统计与专家裁剪
+ 
+ ```bash
+@@ -233,11 +235,11 @@
+ 已在 130 的参考镜像容器中完成 Top16 的 16 NPU、TP2/DP8/EP16/PP1 单题验证：全部 16 个 worker 的 43 层专家布局正确，权重加载、服务就绪、真实生成、结果完整性检查及评分均完成，脚本退出码为 0。测试仅选取原始 ID 0，该题得分 0/1；这不是完整 GSM8K 准确率，也不验证并发 1024 的吞吐。源码 SHA256、配置、日志和结果路径见 [验收记录](loader_validation130_20261226.json)。124 本机、全量测试及路由行与 token 对齐仍未验收。
+ 
+ ```bash
+-# 默认使用完整 test 数据进行测试。
++# 默认使用完整 train 数据进行测试。
+ TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+-`04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。`SMOKE_SELECTION` 默认 `null`，选择完整 `test.parquet`（标准 GSM8K test 为 1319 题）。生成器逐题增量保存，返回前清理自身服务，脚本随后评分，保留完整 test 的 SHA256 和原始行 ID。已有前 8 题的结果也可沿用默认结果文件续跑；通过数据集与生成参数校验后，仅补全尚未完成的题目。
++`04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。`SMOKE_SELECTION` 默认 `null`，选择完整 `train.parquet`（标准 GSM8K train 为 7473 题）。生成器逐题增量保存，返回前清理自身服务，脚本随后评分，保留完整 train 的 SHA256 和原始行 ID。测试回答默认保存到 `smoke_train_responses.jsonl`，评分前缀为 `smoke_train_eval`，与源模型采集结果及旧 test 结果分开。已有同一 train 文件、同一生成配置的部分结果可以续跑，仅补全尚未完成的题目；旧 test 结果保留，但不能作为 train 的 checkpoint，显式覆盖 `SMOKE_RESULTS` 时也须使用匹配的数据集。
+ 
+ `04` 的客户端 HTTP 并发由 `REQUEST_CONCURRENCY` 控制，默认 `1024`，可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/04_test_pruned.sh"` 恢复严格串行。它与默认 `MAX_NUM_SEQS=48` 的引擎调度序列上限、DP8 的服务端推理组数含义不同。请求按选中原始 ID 的顺序发起，单个写入者按完成顺序提交结果；并发不改变原始 ID、每题 `n=1` 或按已提交 ID 跳过的续跑规则。默认并发 `1024` 的实际吞吐收益需按部署测量。
+ 
+@@ -248,14 +250,14 @@
+ ```bash
+ TOP_N=16 \
+ SMOKE_SELECTION=:8 \
+-SMOKE_RESULTS="$RUN_DIR/smoke8_responses.jsonl" \
+-TEST_EVAL_PREFIX="$RUN_DIR/smoke8_eval" \
++SMOKE_RESULTS="$RUN_DIR/smoke_train8_responses.jsonl" \
++TEST_EVAL_PREFIX="$RUN_DIR/smoke_train8_eval" \
+   bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+-完成后汇总实际运行结果：源/输出模型路径、Top n 与各层专家数量、数据 SHA256、所选和完成样例数、采样与并行配置、prefill/decode/total 计数、原模型 train 准确率、裁剪模型测试范围及准确率、输出权重大小与验证范围。train 采集准确率和 test 准确率不属于同一评测集合，不能直接作为裁剪前后能力对比。
+-
+-主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top16/`、`smoke_responses.jsonl` 和 `smoke_eval.*`；服务、生成、评分与裁剪日志分别保留。
++完成后汇总实际运行结果：源/输出模型路径、Top n 与各层专家数量、数据 SHA256、所选和完成样例数、采样与并行配置、prefill/decode/total 计数、原模型 train 准确率、裁剪模型 train 测试范围及准确率、输出权重大小与验证范围。比较裁剪前后分数时须保持样例集合及采样配置一致；当前 train 也用于选择专家，所得分数不代表独立 test 集上的泛化能力。
++
++主要产物位于 `$RUN_DIR`：`train_responses.jsonl`、`routed_experts/`、`train_eval.*`、`frequencies_*/`、`model-top16/`、`smoke_train_responses.jsonl` 和 `smoke_train_eval.*`；服务、生成、评分与裁剪日志分别保留。
+ 
+ ## 5. 一步执行与文件说明
+ 
+diff --git a/script/04_test_pruned.sh b/script/04_test_pruned.sh
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -7,8 +7,8 @@
+ export TOP_N="${TOP_N:-16}"
+ export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"
+ export SMOKE_SELECTION="${SMOKE_SELECTION:-null}"
+-export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}"
+-export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_eval}"
++export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_train_responses.jsonl}"
++export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_train_eval}"
+ 
+ # These defaults are independent of the source-model collection process.
+ export NPU_COUNT="${NPU_COUNT:-16}"
+@@ -31,7 +31,7 @@
+ export TOP_P="${TOP_P:-1.0}"
+ export SEED="${SEED:-0}"
+ 
+-test -f "$DATA_DIR/test.parquet"
++test -f "$DATA_DIR/train.parquet"
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+   --model "$OUTPUT_MODEL" --top-k "$TOP_N"
+ python3 "$UTIL_DIR/patch_vllm_ascend030.py" \
+@@ -39,9 +39,9 @@
+   --pipeline-parallel-size "$PP_SIZE"
+ stamp="$(date -u +%Y%m%dT%H%M%S_%N)"
+ 
+-# Select against the complete test file; preserve its IDs and full-file SHA256.
++# Select against the complete train file; preserve its IDs and full-file SHA256.
+ python3 "$UTIL_DIR/main_generation_server.py" \
+-  --dataset "$DATA_DIR/test.parquet" \
++  --dataset "$DATA_DIR/train.parquet" \
+   --model "$OUTPUT_MODEL" \
+   --served-model-name "$SERVED_MODEL_NAME" \
+   --npu-count "$NPU_COUNT" \
+@@ -63,7 +63,7 @@
+   2>&1 | tee "$RUN_DIR/smoke_${stamp}.log"
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+-  --dataset "$DATA_DIR/test.parquet" --results "$SMOKE_RESULTS" \
++  --dataset "$DATA_DIR/train.parquet" --results "$SMOKE_RESULTS" \
+   --selection "$SMOKE_SELECTION"
+ python3 "$UTIL_DIR/main_eval.py" \
+   data.path="$SMOKE_RESULTS" \
+diff --git a/script/README_scripts_zh.md b/script/README_scripts_zh.md
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -11,7 +11,7 @@
+ | 01 | 每次覆盖 train/test Parquet，记录 data.sha256 |
+ | 02 | train_responses.jsonl、routed_experts/ 下逐题原始 HTTP 响应 gzip、train_eval.* |
+ | 03 | frequencies_时间戳/expert_frequencies.json、frequency_manifest.json、裁剪模型及 pruning_manifest.json |
+-| 04 | 默认完整 test 的 smoke_responses.jsonl、smoke_eval.* |
++| 04 | 默认完整 train 的 smoke_train_responses.jsonl、smoke_train_eval.* |
+ 
+ 02/04 调用 main_generation_server.py，由 Python 在校验数据集和 checkpoint 后启动并管理 vLLM 服务；没有待生成样例时不启动服务。02 传入 --capture-routed-experts，使 Python 启动命令加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02 不修改 TOPK_SAVE_PATH，04 取消继承的 TOPK_SAVE_PATH；03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
+ 
+@@ -210,9 +210,9 @@
+ | 6 | <code># Match the target produced by stage 03.</code> | 注释：下面的模型路径和 Top n 应与 03 实际产物相同。 |
+ | 7 | <code>export TOP_N=&quot;${TOP_N:-16}&quot;</code> | 设置学习型 MoE 层保留的专家数，默认 16；前三层 hash 专家全部保留；非空外层值优先。 |
+ | 8 | <code>export OUTPUT_MODEL=&quot;${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}&quot;</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+-| 9 | <code>export SMOKE_SELECTION=&quot;${SMOKE_SELECTION:-null}&quot;</code> | 设置完整 test 文件的索引选择，默认 null，使用全部数据（标准 GSM8K test 为 1319 题）；可显式设置 :8 仅测前 8 题；非空外层值优先。 |
+-| 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_responses.jsonl；非空外层值优先。 |
+-| 11 | <code>export TEST_EVAL_PREFIX=&quot;${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_eval}&quot;</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/smoke_eval；非空外层值优先。 |
++| 9 | <code>export SMOKE_SELECTION=&quot;${SMOKE_SELECTION:-null}&quot;</code> | 设置完整 train 文件的索引选择，默认 null，使用全部数据（标准 GSM8K train 为 7473 题）；可显式设置 :8 仅测前 8 题；非空外层值优先。 |
++| 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/smoke_train_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_train_responses.jsonl；与源模型采集和旧 test 结果分开，同数据同配置可续跑；非空外层值优先。 |
++| 11 | <code>export TEST_EVAL_PREFIX=&quot;${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_train_eval}&quot;</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/smoke_train_eval；非空外层值优先。 |
+ | 13 | <code># These defaults are independent of the source-model collection process.</code> | 注释：测试阶段单独设置推理默认值，不会从先前用另一个 Bash 进程运行的 02 自动继承内部变量。 |
+ | 14 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+ | 15 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+@@ -233,16 +233,16 @@
+ | 30 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+ | 31 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+ | 32 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 34 | <code>test -f &quot;$DATA_DIR/test.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 34 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需训练集文件存在；缺失时结束阶段。 |
+ | 35 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; model &#92;</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
+ | 36 | <code>  --model &quot;$OUTPUT_MODEL&quot; --top-k &quot;$TOP_N&quot;</code> | 指定待检查的裁剪模型目录及预期学习型层专家数。此处只校验模型产物，不启动服务。 |
+ | 37 | <code>python3 &quot;$UTIL_DIR/patch_vllm_ascend030.py&quot; &#92;</code> | 在启动 vLLM 前检查并适配已知 0.30 镜像的异构专家加载；首次修改备份原库文件，已安装时只校验，未知源码停止。 |
+ | 38 | <code>  --model &quot;$OUTPUT_MODEL&quot; --ep-size &quot;$((TP_SIZE * DP_SIZE))&quot; &#92;</code> | 读取裁剪模型的每层专家数，校验每层专家数都能被本次 EP 大小整除；默认 EP 为 TP2×DP8=16。 |
+ | 39 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入实际 PP 配置，当前异构加载适配仅允许 PP1；不修改模型权重或数据。 |
+ | 40 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 42 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
++| 42 | <code># Select against the complete train file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 train 文件选择样例，保留切片前原始 ID，指纹仍对应整份 train 文件。 |
+ | 43 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
+-| 44 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 44 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; &#92;</code> | 指定完整训练集 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+ | 45 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
+ | 46 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+ | 47 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+@@ -263,10 +263,10 @@
+ | 62 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+ | 63 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ | 65 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+-| 66 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
++| 66 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 train 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+ | 67 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+ | 68 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+ | 69 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+ | 70 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 71 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 71 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等；ids 按升序合并为闭区间，如 [[1,4],[6,6],[8,10]]。details 的逐条 id 和顺序不变。 |
+ | 72 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+diff --git a/util/main_eval.py b/util/main_eval.py
+--- a/util/main_eval.py
++++ b/util/main_eval.py
+@@ -151,6 +151,17 @@
+         "accuracy": mean if binary else None,
+         "correct": sum(score == 1.0 for score in scores) if binary else None,
+     }
++
++
++def _id_ranges(ids):
++    """Represent validated sample IDs as sorted inclusive ranges."""
++    ranges = []
++    for sample_id in sorted(ids):
++        if ranges and sample_id == ranges[-1][1] + 1:
++            ranges[-1][1] = sample_id
++        else:
++            ranges.append([sample_id, sample_id])
++    return ranges
+ 
+ 
+ def validate_records(records, response_key="responses", data_source_key="data_source", reward_model_key="reward_model"):
+@@ -257,7 +268,7 @@
+         "scope": "completed_results_only",
+         "full_dataset_size": None,
+         "full_dataset_coverage": None,
+-        "ids": [row["id"] for row in records],
++        "ids": _id_ranges(row["id"] for row in records),
+         "dataset_sha256": dataset_sha256,
+         "dataset_identity_status": dataset_identity_status,
+         "dataset_sha256_verified_against_input_files": False,
+diff --git a/util/README_zh.md b/util/README_zh.md
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -187,11 +187,15 @@
+ 
+ 评分覆盖文件中全部完整结果，不接受 `data.selection`。每行须有唯一 ID、一个非空回答及评分字段；分母为实际记录数，不推断全量覆盖率。仅分数全为 0/1 时输出 correct/accuracy，非二值为 null。训练集采集准确率不能作为 test 成绩。
+ 
++当前 `04_test_pruned.sh` 默认在完整 `train.parquet` 上生成并评分，结果为 `smoke_train_responses.jsonl`，评分产物为 `smoke_train_eval.details.jsonl` 和 `smoke_train_eval.summary.json`；可用 `SMOKE_SELECTION` 选择部分训练样例。训练集结果使用独立文件名，与旧 test 结果分开；续跑仍须通过数据集 SHA256 检查。
++
+ | 产物或字段 | 内容与边界 |
+ | --- | --- |
+-| `*.details.jsonl` | 原 ID、数据指纹、回答、ground truth、score、reward_result、`_generation` 及 route 引用 |
+-| `*.summary.json` | 数量、ID 列表、均分、二值 accuracy、逐数据源指标、route 引用数和身份状态 |
++| `*.details.jsonl` | 原 ID、数据指纹、回答、ground truth、score、reward_result、`_generation` 及 route 引用；逐条 `id` 和输入顺序不变 |
++| `*.summary.json` | 数量、排序合并后的 ID 闭区间、均分、二值 accuracy、逐数据源指标、route 引用数和身份状态 |
+ | `evaluation_id` | 两份输出的共享批次 ID；summary 最后写出，中断后确认 ID 一致 |
++
++summary 的 `ids` 将 ID 升序排序，并把相邻 ID 合并为包含首尾的 `[起点,终点]`。例如 `{1,2,3,4}` 输出 `[[1,4]]`，`{1,2,3,4,6,8,9,10}` 输出 `[[1,4],[6,6],[8,10]]`；空结果输出 `[]`，单个 ID 输出 `[[id,id]]`。这只改变汇总字段的表示，`count` 仍是实际评分样例数，不改变逐题评分顺序或 details 中的 ID。
+ 
+ 声明了数据指纹时要求每条合法且完全一致，但不读取原 Parquet，也不校验 route gzip，summary 标记 `dataset_sha256_verified_against_input_files=false`、`routed_experts_verified_by_evaluator=false`。`input_records_sha256` 是本次评分记录的规范快照摘要，不是原始数据文件指纹。
+ 
+@@ -256,7 +260,7 @@
+ 
+ 前 3 个 hash 层、`tid2eid`、共享专家和 MTP 保留，不套用 learned 层裁剪映射。写出 `n_routed_experts=n`、`num_experts_per_layer=[256]*3+[n]*40`，重写 safetensors 分片与索引，复制 tokenizer/模板等资产，保存 `pruning_manifest.json` 的选中专家、映射和来源。
+ 
+-失败可能留下部分产物，该目录不能视为完整模型；保留现场后换新空目录重做。manifest 完成并通过结构检查，只表示产物与结构门槛通过。应继续用 `04_test_pruned.sh` 部署裁剪模型，在 test 数据上生成评分，再按实际需求运行训练组件；高频与观测覆盖率不保证任务能力。
++失败可能留下部分产物，该目录不能视为完整模型；保留现场后换新空目录重做。manifest 完成并通过结构检查，只表示产物与结构门槛通过。应继续用 `04_test_pruned.sh` 部署裁剪模型，在 train 数据上生成评分，再按实际需求运行训练组件；该训练集准确率不能作为独立 test 成绩，高频与观测覆盖率不保证任务能力。
+ 
+ 裁剪前还要求每个学习型层实际观测到的不同专家数不少于 TOP_N；不足时应扩大采集范围，而不是用零频专家补齐。MTP 权重原样保留，但未校准其路由；当前产物面向普通解码，不能据此声称支持或通过了 MTP speculative 验证。
+ 
+diff --git a/tests/test_incremental_eval.py b/tests/test_incremental_eval.py
+--- a/tests/test_incremental_eval.py
++++ b/tests/test_incremental_eval.py
+@@ -49,7 +49,7 @@
+ 
+         details, summary = main_eval.evaluate_records(rows, reward)
+         self.assertEqual([row["id"] for row in details], [9, 2])
+-        self.assertEqual(summary["ids"], [9, 2])
++        self.assertEqual(summary["ids"], [[2, 2], [9, 9]])
+         self.assertEqual(summary["count"], 2)
+         self.assertEqual(summary["accuracy"], 0.5)
+         self.assertEqual(summary["correct"], 1)
+@@ -58,6 +58,20 @@
+         self.assertIsNone(summary["full_dataset_coverage"])
+         self.assertEqual(calls[0][3], {"index": 9})
+         self.assertEqual(rows, original)
++
++    def test_summary_ids_merge_adjacent_values_without_reordering_details(self):
++        cases = [
++            ([1, 2, 3, 4], [[1, 4]]),
++            ([1, 2, 3, 4, 6, 8, 9, 10], [[1, 4], [6, 6], [8, 10]]),
++            ([10, 1, 3, 8, 4, 2, 6, 9], [[1, 4], [6, 6], [8, 10]]),
++        ]
++        for ids, expected in cases:
++            with self.subTest(ids=ids):
++                rows = [record(sample_id) for sample_id in ids]
++                details, summary = main_eval.evaluate_records(rows, lambda *args: 1)
++                self.assertEqual(summary["ids"], expected)
++                self.assertEqual(summary["count"], len(ids))
++                self.assertEqual([row["id"] for row in details], ids)
+ 
+     def test_async_reward_runs_in_input_order_without_overlap(self):
+         events = []
+@@ -145,6 +159,7 @@
+     def test_empty_results_have_no_accuracy(self):
+         details, summary = main_eval.evaluate_records([], mock.Mock())
+         self.assertEqual(details, [])
++        self.assertEqual(summary["ids"], [])
+         self.assertEqual(summary["count"], 0)
+         self.assertEqual(summary["status"], "no_completed_results")
+         self.assertIsNone(summary["accuracy"])
+@@ -264,7 +279,9 @@
+             input_path.write_text("original", encoding="utf-8")
+             main_eval.write_outputs(details, summary, details_path, summary_path, input_path)
+             self.assertEqual(json.loads(details_path.read_text(encoding="utf-8"))["id"], 31)
+-            self.assertEqual(json.loads(summary_path.read_text(encoding="utf-8"))["evaluation_id"], details[0]["evaluation_id"])
++            saved_summary = json.loads(summary_path.read_text(encoding="utf-8"))
++            self.assertEqual(saved_summary["ids"], [[31, 31]])
++            self.assertEqual(saved_summary["evaluation_id"], details[0]["evaluation_id"])
+             self.assertEqual(list(root.glob("*.tmp")), [])
+             with self.assertRaises(ValueError):
+                 main_eval.write_outputs(details, summary, input_path, summary_path, input_path)
+@@ -279,7 +296,7 @@
+             fs_module.copy_to_local = mock.Mock(return_value=str(path))
+             with mock.patch.dict(sys.modules, {"verl.utils.fs": fs_module}), mock.patch.object(main_eval, "_helpers", return_value=helpers), mock.patch.object(main_eval, "load_reward_function", return_value=(lambda *args: 1, {"kind": "mock"})), mock.patch("builtins.print"):
+                 summary = main_eval.run({"data": {"path": str(path)}})
+-            self.assertEqual(summary["ids"], [44])
++            self.assertEqual(summary["ids"], [[44, 44]])
+             self.assertEqual(summary["scope"], "completed_results_only")
+             helpers.read_results.assert_called_once_with(str(path))
+             self.assertTrue(Path(str(path) + ".eval.details.jsonl").exists())
+diff --git a/patches/main_eval_v0.10.0.patch b/patches/main_eval_v0.10.0.patch
+--- a/patches/main_eval_v0.10.0.patch
++++ b/patches/main_eval_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_eval.py
+ +++ b/verl/trainer/main_eval.py
+-@@ -11,69 +11,366 @@
++@@ -11,69 +11,377 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -205,6 +205,17 @@
+ +        "accuracy": mean if binary else None,
+ +        "correct": sum(score == 1.0 for score in scores) if binary else None,
+ +    }
+++
+++
+++def _id_ranges(ids):
+++    """Represent validated sample IDs as sorted inclusive ranges."""
+++    ranges = []
+++    for sample_id in sorted(ids):
+++        if ranges and sample_id == ranges[-1][1] + 1:
+++            ranges[-1][1] = sample_id
+++        else:
+++            ranges.append([sample_id, sample_id])
+++    return ranges
+ +
+ +
+ +def validate_records(records, response_key="responses", data_source_key="data_source", reward_model_key="reward_model"):
+@@ -311,7 +322,7 @@
+ +        "scope": "completed_results_only",
+ +        "full_dataset_size": None,
+ +        "full_dataset_coverage": None,
+-+        "ids": [row["id"] for row in records],
+++        "ids": _id_ranges(row["id"] for row in records),
+ +        "dataset_sha256": dataset_sha256,
+ +        "dataset_identity_status": dataset_identity_status,
+ +        "dataset_sha256_verified_against_input_files": False,
+diff --git a/patches/incremental_generation_v0.10.0.patch b/patches/incremental_generation_v0.10.0.patch
+--- a/patches/incremental_generation_v0.10.0.patch
++++ b/patches/incremental_generation_v0.10.0.patch
+@@ -1218,7 +1218,7 @@
+ +    cli()
+ --- a/verl/trainer/main_eval.py
+ +++ b/verl/trainer/main_eval.py
+-@@ -11,69 +11,366 @@
++@@ -11,69 +11,377 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -1423,6 +1423,17 @@
+ +        "accuracy": mean if binary else None,
+ +        "correct": sum(score == 1.0 for score in scores) if binary else None,
+ +    }
+++
+++
+++def _id_ranges(ids):
+++    """Represent validated sample IDs as sorted inclusive ranges."""
+++    ranges = []
+++    for sample_id in sorted(ids):
+++        if ranges and sample_id == ranges[-1][1] + 1:
+++            ranges[-1][1] = sample_id
+++        else:
+++            ranges.append([sample_id, sample_id])
+++    return ranges
+ +
+ +
+ +def validate_records(records, response_key="responses", data_source_key="data_source", reward_model_key="reward_model"):
+@@ -1529,7 +1540,7 @@
+ +        "scope": "completed_results_only",
+ +        "full_dataset_size": None,
+ +        "full_dataset_coverage": None,
+-+        "ids": [row["id"] for row in records],
+++        "ids": _id_ranges(row["id"] for row in records),
+ +        "dataset_sha256": dataset_sha256,
+ +        "dataset_identity_status": dataset_identity_status,
+ +        "dataset_sha256_verified_against_input_files": False,
+diff --git a/patches/README_zh.md b/patches/README_zh.md
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -17,7 +17,7 @@
+ | 补丁 | 修改对象 | 用途 |
+ | --- | --- | --- |
+ | `main_generation_server_v0.10.0.patch` | `verl/trainer/main_generation_server.py` | 将官方脚本转换为当前服务自启、可配置有界并发且每题只生成一个结果、索引选择、增量 JSONL、SHA256 续跑校验及原生路由响应保存版本。对应项目的 `util/main_generation_server.py`。 |
+-| `main_eval_v0.10.0.patch` | `verl/trainer/main_eval.py` | 适配增量 JSONL、原始行位置 ID、数据集身份校验及准确率报告。对应 `util/main_eval.py`。 |
++| `main_eval_v0.10.0.patch` | `verl/trainer/main_eval.py` | 适配增量 JSONL、原始行位置 ID、数据集身份校验及准确率报告；summary 的 `ids` 输出排序合并后的闭区间，details 保留原 ID 和顺序。对应 `util/main_eval.py`。 |
+ | `incremental_generation_v0.10.0.patch` | 上述两个文件 | 前两个补丁的合并版本，便于统一审核或应用。 |
+ 
+ 这三个文件用于复现工具相对于官方基线的修改。当前脚本直接调用已经修改好的 `util/` 文件，正常运行无需再向镜像中的 verl 应用这些补丁。
+@@ -58,13 +58,13 @@
+ 
+ Python 自行启动和清理本地服务。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`、`train_test_id_ranges.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+ `image030_runtime_alignment.patch` 的基线是服务启动回迁完成后的项目快照，记录本次双库 0.30 发行版本检查、README 与工具说明、环境参考记录、测试，以及官方基线补丁的更新。它不修改或升级镜像中的 vLLM、vLLM-Ascend，也不回移后续 SP 路由恢复实现。当前项目已包含修改，无需再次应用；用于其他工作副本时先核对基线并执行 `git apply --check`。
+ 
+-上述三份项目迁移补丁均保留各自历史基线；只有 `main_generation_server_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 持续更新到当前工具。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
++上述三份项目迁移补丁均保留各自历史基线；`main_generation_server_v0.10.0.patch`、`main_eval_v0.10.0.patch` 与 `incremental_generation_v0.10.0.patch` 持续更新到当前工具。参考镜像内 verl 源码提交为 `05d6f0be60126be5237e008369abd837b676bdc2`，不等于这些工具补丁的官方固定基线 `769b3e600203af5257caad7b7cdb4588b75e4e2e`，不能仅凭镜像标签就直接套用官方基线补丁。
+ 
+ ## Top16 默认值与重建器重命名补丁
+ 
+@@ -116,6 +116,12 @@
+ 
+ 此修复已在 130 同参考镜像的 16 NPU、TP2/DP8/EP16/PP1 配置下完成全部 worker 的加载及单题普通解码，结果已落盘并通过完整性检查，评分流程完成，脚本退出码为 0。该题得分 0/1；124 本机、完整 GSM8K 测试、路由对齐和并发 1024 吞吐仍未验收，详见 [独立验收记录](../loader_validation130_20261226.json)。
+ 
++## 训练集测试与 ID 区间汇总补丁
++
++`train_test_id_ranges.patch` 以应用 `smoke_backend_fix.patch` 后、本次修改前的当前项目快照为基线，将 `04_test_pruned.sh` 改为默认在完整 `train.parquet` 上生成并评分。生成结果改用 `smoke_train_responses.jsonl`，评分产物改用 `smoke_train_eval.details.jsonl` 和 `smoke_train_eval.summary.json`，与旧 test 结果分开；续跑仍要求数据集 SHA256 一致，不能将旧 test checkpoint 当作 train checkpoint。`SMOKE_SELECTION` 仍可选择部分训练样例，训练集准确率不能作为独立 test 成绩。
++
++`main_eval.py` 的 summary `ids` 改为升序合并的闭区间，例如 `{1,2,3,4,6,8,9,10}` 输出 `[[1,4],[6,6],[8,10]]`；details 的原始 ID 和顺序、评分顺序与样例总数不变。该增量同时更新说明、测试、`main_eval_v0.10.0.patch` 及合并补丁 `incremental_generation_v0.10.0.patch`；其余历史补丁保留原内容。当前文件已包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。
++
+ ## 保留的数据集准备补丁
+ 
+ 

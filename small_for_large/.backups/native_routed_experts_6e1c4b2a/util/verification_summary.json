@@ -1,0 +1,14 @@
+{
+  "python": "3.9.9",
+  "unit_tests": 59,
+  "generation_tests": 37,
+  "evaluation_tests": 22,
+  "unit_test_status": "passed",
+  "syntax_check": "passed",
+  "individual_patch_apply": "passed",
+  "combined_patch_apply": "passed",
+  "reconstructed_scripts_byte_identical": true,
+  "gsm8k_official_bytes_restored": true,
+  "checkpoint_dataset_sha256_required": true,
+  "real_model_inference_tested": false
+}

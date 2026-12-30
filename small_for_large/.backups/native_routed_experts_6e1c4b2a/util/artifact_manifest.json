@@ -1,0 +1,44 @@
+{
+  "upstream_version": "v0.10.0",
+  "upstream_commit": "769b3e600203af5257caad7b7cdb4588b75e4e2e",
+  "upstream": {
+    "gsm8k.py": {
+      "repository_path": "examples/data_preprocess/gsm8k.py",
+      "url": "https://raw.githubusercontent.com/verl-project/verl/769b3e600203af5257caad7b7cdb4588b75e4e2e/examples/data_preprocess/gsm8k.py",
+      "sha256": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975"
+    },
+    "main_generation_server.py": {
+      "repository_path": "verl/trainer/main_generation_server.py",
+      "url": "https://raw.githubusercontent.com/verl-project/verl/769b3e600203af5257caad7b7cdb4588b75e4e2e/verl/trainer/main_generation_server.py",
+      "sha256": "8c4cfe2462207e860f5fd7822ca613c0c49ba5add42732baaf2752948f2ae6bb"
+    },
+    "main_eval.py": {
+      "repository_path": "verl/trainer/main_eval.py",
+      "url": "https://raw.githubusercontent.com/verl-project/verl/769b3e600203af5257caad7b7cdb4588b75e4e2e/verl/trainer/main_eval.py",
+      "sha256": "f437f3e57e6d801ef832989ddb20218e283b82b0c7e76042373c84fd1c7c490d"
+    }
+  },
+  "sha256": {
+    "README_incremental_generation.md": "7b41921b231b3d0ecdece417333daf27358a624147a9049670e74310cc876c2c",
+    "gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "main_eval.py": "1ce360ce1343828166e0300dc78a8c7e0acafd714739be16288d4c82f915462c",
+    "main_generation_server.py": "8ed66b65737d8eb0288abcce48b2cc2331ac5bd3d56bafb929ae8c780299198f",
+    "../patches/incremental_generation_v0.10.0.patch": "d056d8f975b9b1473600373bc29bba45e8e3e0603d631d61569f2341fe63464b",
+    "../patches/main_eval_v0.10.0.patch": "67b339eb8503ce0255d1911b0070d7910c8cb56f732f2bf067968c0d0b76bae9",
+    "../patches/main_generation_server_v0.10.0.patch": "88a7b24a81cd131a02175fbae4c2fe1e4992aeaef49320ba1878cbb4139d84c5",
+    "test_incremental_eval.py": "31dc8481cb7ad1ea1c5856290057b1d003dd48ed66097fff44b1116a15719f9e",
+    "test_incremental_generation.py": "bcd4b567ce8050a90895f0cca403e5ff245b6ede9756060ead89155188287f2a",
+    "upstream_v0.10.0/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "upstream_v0.10.0/main_eval.py": "f437f3e57e6d801ef832989ddb20218e283b82b0c7e76042373c84fd1c7c490d",
+    "upstream_v0.10.0/main_generation_server.py": "8c4cfe2462207e860f5fd7822ca613c0c49ba5add42732baaf2752948f2ae6bb",
+    "check_pruning_artifacts.py": "5a7c14c81b4a4d0c3f2bc40acc9218eedc67ae37e5915a554e9788358195bfeb",
+    "merge_topk_logs.py": "93eda41683b83f18eb0d73a2e5a5b7fa41593183ca86b6070297032f66d7e16e",
+    "rebuild_top8.py": "280eafc5077af3e02afb6fd2aab662020ced0020da35fa34be5eb302286fa4a7"
+  },
+  "topk_explicit_ray_forwarding": false,
+  "canonical_generation_filename": "main_generation_server.py",
+  "sample_id": "zero-based full concatenated input row position before selection",
+  "checkpoint_dataset_sha256_required": true,
+  "gsm8k_status": "restored to exact official upstream bytes",
+  "patch_directory": "../patches"
+}

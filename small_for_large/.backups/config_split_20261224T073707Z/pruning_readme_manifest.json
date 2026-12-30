@@ -1,0 +1,53 @@
+{
+  "target": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/readme_single_node_20261224T070630Z",
+  "upstream_version": "v0.10.0",
+  "upstream_commit": "769b3e600203af5257caad7b7cdb4588b75e4e2e",
+  "sha256": {
+    "README_zh.md": "0e76b818ba311f008c969f44f63bb1b425d7bd0eb741f61c8e5cbfd35544d160",
+    "script/00_config.sh": "5e092d04a90a6992a3bf6d65790c36a324b53c1d3e41c8f53c45792ac65ab807",
+    "script/01_prepare_gsm8k.sh": "bbcb66d88771669b650a07c03d4d85762976f4038b78e3080765b3f8c8a70a04",
+    "script/02_collect_experts.sh": "9aa09ba6ff6d369ae054b11565ba2ffb172ce43727bb50b19c6d45810e93881f",
+    "script/03_prune_model.sh": "eb19c0baff12cf43b0806a5b7351cdc8e9ece1b3c459ca8ae7e97da7045015d9",
+    "script/04_test_pruned.sh": "10642efb3074672382153b4fadde6eb65eae792859ecc5b4659b07856d433058",
+    "util/check_pruning_artifacts.py": "5a7c14c81b4a4d0c3f2bc40acc9218eedc67ae37e5915a554e9788358195bfeb",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "1ce360ce1343828166e0300dc78a8c7e0acafd714739be16288d4c82f915462c",
+    "util/main_generation_server.py": "8ed66b65737d8eb0288abcce48b2cc2331ac5bd3d56bafb929ae8c780299198f",
+    "util/merge_topk_logs.py": "93eda41683b83f18eb0d73a2e5a5b7fa41593183ca86b6070297032f66d7e16e",
+    "util/rebuild_top8.py": "280eafc5077af3e02afb6fd2aab662020ced0020da35fa34be5eb302286fa4a7",
+    "util/README_incremental_generation.md": "7b41921b231b3d0ecdece417333daf27358a624147a9049670e74310cc876c2c",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/incremental_generation_v0.10.0.patch": "d056d8f975b9b1473600373bc29bba45e8e3e0603d631d61569f2341fe63464b",
+    "patches/main_eval_v0.10.0.patch": "67b339eb8503ce0255d1911b0070d7910c8cb56f732f2bf067968c0d0b76bae9",
+    "patches/main_generation_server_v0.10.0.patch": "88a7b24a81cd131a02175fbae4c2fe1e4992aeaef49320ba1878cbb4139d84c5",
+    "util/artifact_manifest.json": "d493f5a898bca19a520832b7641cb5d0455c8650478d41d6e766fbb9fbec519b"
+  },
+  "unchanged_python_entries": [
+    "util/gsm8k.py",
+    "util/main_generation_server.py",
+    "util/main_eval.py"
+  ],
+  "relocated_patches": [
+    "util/patches/incremental_generation_v0.10.0.patch",
+    "util/patches/main_eval_v0.10.0.patch",
+    "util/patches/main_generation_server_v0.10.0.patch"
+  ],
+  "verification": {
+    "behavior_cases_passed": 6,
+    "cases": [
+      "merge_history_excludes_warmup_and_preserves_sources",
+      "merge_missing_malformed_range_symlink_and_output_rejected",
+      "merge_mutation_never_publishes_complete_manifest",
+      "generation_original_ids_full_sha_selection_and_history",
+      "model_structure_missing_shards_and_expert_counts",
+      "shell_flow_cli_forwarding_eval_topk_and_dataset_reuse"
+    ],
+    "bash_syntax": "passed",
+    "python_syntax": "passed",
+    "real_model_inference_tested": false,
+    "dataset_downloaded": false,
+    "sha256": "0e76b818ba311f008c969f44f63bb1b425d7bd0eb741f61c8e5cbfd35544d160",
+    "relocated_patches_apply_check": "passed"
+  }
+}

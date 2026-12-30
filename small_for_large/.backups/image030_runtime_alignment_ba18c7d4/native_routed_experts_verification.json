@@ -1,0 +1,63 @@
+{
+  "schema": "native-routed-experts-delivery-verification-v2",
+  "verified_at_utc": "2026-12-24T21:37:52.577902+00:00",
+  "unit_tests": {
+    "passed": 73
+  },
+  "service_lifecycle": "Python-managed service; CPU stub processes only",
+  "rebuild_mapping_self_test": "passed",
+  "python_compile": "passed",
+  "bash_syntax": "passed",
+  "bash_document_snippets": 28,
+  "official_patch_roundtrip": [
+    "combined",
+    "separate"
+  ],
+  "service_startup_patch_roundtrip": "passed",
+  "historical_migration_then_service_patch": "passed",
+  "native_migration_patch": "unchanged historical snapshot; verified in previous delivery",
+  "gsm8k_upstream_sha256": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+  "scope": "CPU logic, HTTP response fixtures, service lifecycle CPU stub processes, syntax and patch byte roundtrips only",
+  "not_executed": [
+    "NPU inference",
+    "actual routed-expert capture",
+    "full model pruning",
+    "GSM8K accuracy evaluation",
+    "container dependency upgrades"
+  ],
+  "retired_service_files": [
+    "script/_vllm_service.sh",
+    "tests/test_vllm_service.sh"
+  ],
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/generation_service_startup_7f14b0c9",
+  "files": {
+    "README_zh.md": "3ef594717d8552e122f4e61f645bf804ffd8efd31c5e6fe4d121b87748162def",
+    "patches/README_zh.md": "c81862240492250a20d088098b347da6bbf51b740d9b35cfe3ebc8e6380c224d",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/generation_service_startup.patch": "cd7e577c72bee275637594814e097558e66dc6fcd0a29ddd51b83c7d4518c740",
+    "patches/incremental_generation_v0.10.0.patch": "d48efc0410edef93fcec25e95385660c8d4eff7acb2f98d24dc735319501fb15",
+    "patches/main_eval_v0.10.0.patch": "e7cdaecea3f87dcedc9be1272589adb87d61e98778bf09435ab228272784efe6",
+    "patches/main_generation_server_v0.10.0.patch": "93567b811cfd0cbd7b41c74b77b2ff6e741fd9801afb403335a853f9299969c6",
+    "patches/native_routed_experts_migration.patch": "ee8bf30403512c01f9cbb4957fbf7b2ca280f7290448541fdf9f208361326a37",
+    "patches/prepare_gsm8k_custom_source.patch": "1bd26ae4332bd66d88a0ef4b6abf7f417a6998a825281d98805852b29c14f1dd",
+    "patches/prepare_gsm8k_overwrite.patch": "84a48146b05db362a0ef4b77961ae6ec87e8987611fbc1e9fcffe59dd42ae4dd",
+    "script/00_config.sh": "34dec88a79506ce1d61a8b68581554885c78ec5d80feb31c6538c448170ecbfc",
+    "script/01_prepare_gsm8k.sh": "2474b5e6813cd316f54e14be58329eb02a879d01c8797d2db266055cfa03d71c",
+    "script/02_collect_experts.sh": "8b11f628945242a6a42ff0435bb668e8312228c31492bf168a6f5dd5d425f393",
+    "script/03_prune_model.sh": "d2643a5305668760386d96521381a8d70d37ae6210087b16a86cbb5db6246fca",
+    "script/04_test_pruned.sh": "ac3bfd0a68c1ee18185a61e6f6b2302941515a9f806cb05df849919d4bbe8aad",
+    "script/README_scripts_zh.md": "2978bdd3f104e877b7d68ea8b397dca0b541de46594cd339af44ed17c4ebcad4",
+    "tests/test_generation_service.py": "501f900f6b36322fd1ecb57a739fe39dee33bf4d345426e938e7c7b42a7368ab",
+    "tests/test_incremental_eval.py": "31dc8481cb7ad1ea1c5856290057b1d003dd48ed66097fff44b1116a15719f9e",
+    "tests/test_native_frequency.py": "b3ee81e9fc7cdacbf156c7f7da2316f8052b11de384f5e2247b455a19f153fec",
+    "tests/test_native_generation.py": "31faf30ad571ffcf2bd178a89e8c4ae52c3650469491fb922d2158321189f9d8",
+    "util/README_incremental_generation.md": "d49476a69bcd55a18194cfcb312357e978462b8d68be8230492b7b0dd1ba8570",
+    "util/README_zh.md": "4c10986762acb4ead0ddc50fbb8f82449402463f2208ee62e43caa4379fb0a37",
+    "util/check_pruning_artifacts.py": "de4f4d85a653085ef29e0d41b2caed35591ec51438ca07bd43389db96207371f",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "320cd6f4c2155aae0e8637b7c9354af06a8c461a1abdf151759486e483c4ab3e",
+    "util/main_generation_server.py": "ece79e845eb15b5de7735e3f097e388773c018c77af707dd2b389093e65c0361",
+    "util/merge_topk_logs.py": "d40bffaa069cfe6f7e7db7293bd522ea393def4fdc84d3516be9cd29ec0283fa",
+    "util/rebuild_top8.py": "1a5464d8e781753513a36c900f247c1178d2bc00eaefff1915295feadd5e94b7"
+  }
+}

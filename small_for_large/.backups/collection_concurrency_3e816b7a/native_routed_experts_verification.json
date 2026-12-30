@@ -1,0 +1,262 @@
+{
+  "schema": "native-routed-experts-delivery-verification-v4",
+  "verified_at_utc": "2026-12-25T01:05:08.596366+00:00",
+  "unit_tests": {
+    "passed": 75
+  },
+  "top_n_default": 16,
+  "rebuilder": "util/rebuild_model.py",
+  "default_and_override_checks": "passed for both Python CLIs and shell stages 03/04",
+  "rebuild_mapping_self_test": "passed",
+  "python_compile": "passed",
+  "bash_syntax": "passed",
+  "bash_document_snippets": 28,
+  "script_document_nonblank_lines_matched": 197,
+  "top16_rename_patch_roundtrip": "passed",
+  "four_historical_project_patches_replay": "passed",
+  "official_tool_and_prior_project_patches": "official tool patches refreshed; historical project patches preserved",
+  "preserved_preexisting_change": "script/02_collect_experts.sh already omitted unset TOPK_SAVE_PATH; not rewritten remotely",
+  "retired_files": [
+    "util/rebuild_top8.py"
+  ],
+  "scope": "CPU logic, HTTP fixtures, owned service CPU stubs, CLI/shell defaults, syntax and patch byte roundtrips only",
+  "not_executed": [
+    "NPU inference",
+    "routed-expert token/row alignment validation",
+    "full model pruning",
+    "GSM8K accuracy evaluation",
+    "container dependency upgrades"
+  ],
+  "image_runtime_reference": "image_runtime_reference.json",
+  "gsm8k_upstream_sha256": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/top16_rebuild_model_c4f2a901",
+  "files": {
+    "README_zh.md": "f7999b5f14f2322572aac36dca05194f66dfb448801e6f36b185b4734567a1e1",
+    "image_runtime_reference.json": "2296b448d3a008cca99b47771171ed1740f49011bc81472187773b8fd7ff26e9",
+    "patches/README_zh.md": "2de1b1138e59e7a9562daf151f6f204a76db1294922260be8c39f730622f3178",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/generation_service_startup.patch": "cd7e577c72bee275637594814e097558e66dc6fcd0a29ddd51b83c7d4518c740",
+    "patches/image030_runtime_alignment.patch": "b9a14f6b8ddcd2635fb203b082a89bfcb24c3c7c307d8ecbec0f27b091874e16",
+    "patches/incremental_generation_v0.10.0.patch": "9334f79db9c38768b1c1bb22d417763521e665a9b35235ddc311281e127a3f94",
+    "patches/main_eval_v0.10.0.patch": "e7cdaecea3f87dcedc9be1272589adb87d61e98778bf09435ab228272784efe6",
+    "patches/main_generation_server_v0.10.0.patch": "c64bee5dba28120d387824ffd69806daf5dcb9cb3128d7fabb93999e59f16148",
+    "patches/native_routed_experts_migration.patch": "ee8bf30403512c01f9cbb4957fbf7b2ca280f7290448541fdf9f208361326a37",
+    "patches/prepare_gsm8k_custom_source.patch": "1bd26ae4332bd66d88a0ef4b6abf7f417a6998a825281d98805852b29c14f1dd",
+    "patches/prepare_gsm8k_overwrite.patch": "84a48146b05db362a0ef4b77961ae6ec87e8987611fbc1e9fcffe59dd42ae4dd",
+    "patches/top16_rebuild_model.patch": "d7227802eba36f03a47f220ce94255fc2e4e2899443c6025df7354b55788c9d0",
+    "script/00_config.sh": "34dec88a79506ce1d61a8b68581554885c78ec5d80feb31c6538c448170ecbfc",
+    "script/01_prepare_gsm8k.sh": "2474b5e6813cd316f54e14be58329eb02a879d01c8797d2db266055cfa03d71c",
+    "script/02_collect_experts.sh": "ae0c0ad834d9e82e549310fd1f4301b82c86a34eb36fed5de45735f565c6fddd",
+    "script/03_prune_model.sh": "74626dd23e22831e12e8e26ce1e1956e1552c137e7744724a25295584b4cd37d",
+    "script/04_test_pruned.sh": "f659afdc2ae6002e2a07bc0caa065b549e8f18d79ba49f1937efc66e0a1b538c",
+    "script/README_scripts_zh.md": "1441acfdfe24f66f9f6b7e6fbcfa24717ad82434d7cafcac2e065ef03f582981",
+    "tests/test_generation_service.py": "74b3da722425fe90e1ffb8a269aed6a6d2237341c5322284d1839c4907e65673",
+    "tests/test_incremental_eval.py": "31dc8481cb7ad1ea1c5856290057b1d003dd48ed66097fff44b1116a15719f9e",
+    "tests/test_native_frequency.py": "e139cc7085ca376165bd4dd83aa9f13d951cfd91ff9aab8a1cb6ca92bc14413c",
+    "tests/test_native_generation.py": "31faf30ad571ffcf2bd178a89e8c4ae52c3650469491fb922d2158321189f9d8",
+    "util/README_incremental_generation.md": "150cb45e00e42a88da6723a434a46dc0d11e5f2a2f0b9b9622cb1ad9dabed106",
+    "util/README_zh.md": "a1d3be8042d0bf4294262a8504f4a253f888b6ea42aed0dc1c0a55d74ad40374",
+    "util/check_pruning_artifacts.py": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "320cd6f4c2155aae0e8637b7c9354af06a8c461a1abdf151759486e483c4ab3e",
+    "util/main_generation_server.py": "8de90c01de37eb4ec0565b1753b6e70ca3de3f800c179e0a20cb1d6d2bec2237",
+    "util/merge_topk_logs.py": "d40bffaa069cfe6f7e7db7293bd522ea393def4fdc84d3516be9cd29ec0283fa",
+    "util/rebuild_model.py": "97bfcde2b3a1fe845d22ff6141ef6beb6c7bb1ddcc3957d131f7d7616ec57a1b",
+    "patches/full_test_default.patch": "fdb20e63a8d98f95624af41608a8bc43d63a29932c131041d7c873317620ae1d",
+    "patches/collection_v2_runner.patch": "98764b5119a70940489b93ee5683f6b559217874776b30fe4b92e93fc2d673e8",
+    "patches/generation_progress.patch": "dff3f6e7e42615a8e66a501b2a70d77c382cf1f9262e65c3c7a8526da5ef5603",
+    "patches/collection_startup_timeout.patch": "80cf341137122f1685a8b3739c87d404253e2ab23e26f298f4e3d860a54fd017"
+  },
+  "full_test_default_update": {
+    "verified_at_utc": "2026-12-24T23:36:38.312372+00:00",
+    "default": "null (entire test.parquet)",
+    "shell_command_argument_checks": [
+      {
+        "input": null,
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": "",
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": ":8",
+        "effective_selection": ":8",
+        "selected_rows_for_standard_gsm8k": 8
+      },
+      {
+        "input": "[0,3,10]",
+        "effective_selection": "[0,3,10]",
+        "selected_rows_for_standard_gsm8k": 3
+      }
+    ],
+    "bash_syntax": "passed",
+    "bash_document_snippets_checked": 15,
+    "script_document_nonblank_lines_matched": 196,
+    "patch_roundtrip": "passed",
+    "scope": "Shell default/override propagation, dataset selection parser, documentation and patch checks only",
+    "previous_75_unit_tests": "Not rerun; Python utilities and test sources are unchanged",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/full_test_default_5d6e8a21"
+  },
+  "collection_v2_runner_update": {
+    "verified_at_utc": "2026-12-25T00:25:08.507878+00:00",
+    "required_environment": "VLLM_USE_V2_MODEL_RUNNER=1",
+    "shell_environment_checks": [
+      {
+        "outer_environment": null,
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "0",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "1",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      }
+    ],
+    "bash_syntax": "passed",
+    "bash_document_snippets_checked": 28,
+    "script_document_nonblank_lines_matched": 197,
+    "patch_roundtrip": "passed",
+    "scope": "Shell export propagation with stub Python children, inherited Popen environment, documentation and patch checks only",
+    "previous_75_unit_tests": "Not rerun; Python utilities and test sources are unchanged",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/collection_v2_runner_f34a7c90"
+  },
+  "generation_progress_update": {
+    "verified_at_utc": "2026-12-25T01:05:08.596366+00:00",
+    "unit_tests_passed": 75,
+    "progress_checks": {
+      "passed": 5,
+      "cases": [
+        {
+          "case": "three_successful_samples",
+          "total": 3,
+          "completed": 3,
+          "ids_displayed": [
+            0,
+            3,
+            10
+          ],
+          "closed": true,
+          "error": null
+        },
+        {
+          "case": "second_request_failure",
+          "total": 3,
+          "completed": 1,
+          "ids_displayed": [
+            0,
+            3
+          ],
+          "closed": true,
+          "error": "RuntimeError"
+        },
+        {
+          "case": "second_checkpoint_append_failure",
+          "total": 3,
+          "completed": 1,
+          "ids_displayed": [
+            0,
+            3
+          ],
+          "closed": true,
+          "error": "OSError"
+        },
+        {
+          "case": "invalid_routing_response",
+          "total": 3,
+          "completed": 0,
+          "ids_displayed": [
+            0
+          ],
+          "closed": true,
+          "error": "ValueError"
+        },
+        {
+          "case": "resume_counts_pending_only",
+          "total": 2,
+          "completed": 2,
+          "ids_displayed": [
+            3,
+            10
+          ],
+          "closed": true,
+          "error": null
+        }
+      ]
+    },
+    "tqdm_version": "4.70.2",
+    "tqdm_test_source": "Reference image Python 3.12 with its installed tqdm; staged code and CPU-only test data in container /tmp",
+    "python_compile": "passed",
+    "bash_document_snippets_checked": 28,
+    "project_and_official_patch_roundtrips": "passed",
+    "counter_semantics": "Only committed pending samples; starts after service readiness; excludes startup and prior results",
+    "scope": "CPU tests, simulated HTTP responses and checkpoint failures, real tqdm rendering; no model execution",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/generation_progress_94d7a12e"
+  },
+  "collection_startup_timeout_update": {
+    "verified_at_utc": "2026-12-25T01:56:24.620085+00:00",
+    "environment_checks": [
+      {
+        "input": null,
+        "engine_timeout": "1800",
+        "server_timeout": "2400",
+        "child_calls": 3
+      },
+      {
+        "input": [
+          "",
+          ""
+        ],
+        "engine_timeout": "1800",
+        "server_timeout": "2400",
+        "child_calls": 3
+      },
+      {
+        "input": [
+          "3600",
+          "4200"
+        ],
+        "engine_timeout": "3600",
+        "server_timeout": "4200",
+        "child_calls": 3
+      }
+    ],
+    "bash_syntax": "passed",
+    "script_document_nonblank_lines_matched": 72,
+    "patch_roundtrip": "passed",
+    "scope": "CPU shell stubs, exported child environment, command arguments, documentation and patch replay only",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation",
+      "service restart"
+    ]
+  }
+}

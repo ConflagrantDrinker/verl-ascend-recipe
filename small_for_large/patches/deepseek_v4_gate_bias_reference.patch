@@ -1,0 +1,13 @@
+diff --git a/vllm_ascend/models/deepseek_v4/model.py b/vllm_ascend/models/deepseek_v4/model.py
+--- a/vllm_ascend/models/deepseek_v4/model.py
++++ b/vllm_ascend/models/deepseek_v4/model.py
+@@ -1206,8 +1206,7 @@
+                 # bias, while text rows continue to use tid2eid.
+                 pass
+             elif ".gate.bias" in name:
+-                # name = name.replace(".gate.bias", ".gate.e_score_correction_bias")
+-                continue
++                name = name.replace(".gate.bias", ".gate.e_score_correction_bias")
+             if "sink" in name:
+                 if is_pp_missing_parameter(name, self) or name not in params_dict:
+                     continue

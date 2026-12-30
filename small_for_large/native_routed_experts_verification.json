@@ -1,0 +1,1678 @@
+{
+  "schema": "native-routed-experts-delivery-verification-v4",
+  "verified_at_utc": "2026-12-25T04:18:59.183208+00:00",
+  "unit_tests": {
+    "passed": 84
+  },
+  "top_n_default": 16,
+  "rebuilder": "util/rebuild_model.py",
+  "default_and_override_checks": "passed for both Python CLIs and shell stages 03/04",
+  "rebuild_mapping_self_test": "passed",
+  "python_compile": "passed",
+  "bash_syntax": "passed",
+  "bash_document_snippets": 28,
+  "script_document_nonblank_lines_matched": 197,
+  "top16_rename_patch_roundtrip": "passed",
+  "four_historical_project_patches_replay": "passed",
+  "official_tool_and_prior_project_patches": "official tool patches refreshed; historical project patches preserved",
+  "preserved_preexisting_change": "script/02_collect_experts.sh already omitted unset TOPK_SAVE_PATH; not rewritten remotely",
+  "retired_files": [
+    "util/rebuild_top8.py"
+  ],
+  "scope": "Small-window NPU generation throughput with native route artifact integrity, plus CPU orchestration and patch checks; no routed token alignment or full pruning quality validation",
+  "not_executed": [
+    "routed-expert token/row alignment validation",
+    "full model pruning",
+    "GSM8K accuracy evaluation",
+    "container dependency upgrades"
+  ],
+  "image_runtime_reference": "image_runtime_reference.json",
+  "gsm8k_upstream_sha256": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/top16_rebuild_model_c4f2a901",
+  "files": {
+    "README_zh.md": "6257ed50ac10a5feda4225aaaf3643dc4424dfc0b37c163226575a5b7922c586",
+    "image_runtime_reference.json": "2296b448d3a008cca99b47771171ed1740f49011bc81472187773b8fd7ff26e9",
+    "patches/README_zh.md": "652801fe86de912312f0a23181ae5d6537fe416f50bcc2ce37d35eb264e05616",
+    "patches/deepseek_v4_gate_bias_reference.patch": "82d264272bb50d5dbd4cac5373258f7c052d8ef1346c1555a361d67364d1b3f7",
+    "patches/generation_service_startup.patch": "cd7e577c72bee275637594814e097558e66dc6fcd0a29ddd51b83c7d4518c740",
+    "patches/image030_runtime_alignment.patch": "b9a14f6b8ddcd2635fb203b082a89bfcb24c3c7c307d8ecbec0f27b091874e16",
+    "patches/incremental_generation_v0.10.0.patch": "c780376e5ec134aa172b46882686597d54400d1d4a959caf3a537d85998f2771",
+    "patches/main_eval_v0.10.0.patch": "e7cdaecea3f87dcedc9be1272589adb87d61e98778bf09435ab228272784efe6",
+    "patches/main_generation_server_v0.10.0.patch": "f6ee272aaa034f0484f798fd0631c5904fc69a449f6fc0c09827992d4b3bf899",
+    "patches/native_routed_experts_migration.patch": "ee8bf30403512c01f9cbb4957fbf7b2ca280f7290448541fdf9f208361326a37",
+    "patches/prepare_gsm8k_custom_source.patch": "1bd26ae4332bd66d88a0ef4b6abf7f417a6998a825281d98805852b29c14f1dd",
+    "patches/prepare_gsm8k_overwrite.patch": "84a48146b05db362a0ef4b77961ae6ec87e8987611fbc1e9fcffe59dd42ae4dd",
+    "patches/top16_rebuild_model.patch": "d7227802eba36f03a47f220ce94255fc2e4e2899443c6025df7354b55788c9d0",
+    "script/00_config.sh": "34dec88a79506ce1d61a8b68581554885c78ec5d80feb31c6538c448170ecbfc",
+    "script/01_prepare_gsm8k.sh": "2474b5e6813cd316f54e14be58329eb02a879d01c8797d2db266055cfa03d71c",
+    "script/02_collect_experts.sh": "0c2274d6e1b1656c5a4d2348495c2b3dcc0343342a9c4503e330420fc2be30ef",
+    "script/03_prune_model.sh": "74626dd23e22831e12e8e26ce1e1956e1552c137e7744724a25295584b4cd37d",
+    "script/04_test_pruned.sh": "f659afdc2ae6002e2a07bc0caa065b549e8f18d79ba49f1937efc66e0a1b538c",
+    "script/README_scripts_zh.md": "528bfa1033b0819a590068c1630d8430a8100ead8a067e6e86f18445a1269b90",
+    "tests/test_generation_service.py": "74b3da722425fe90e1ffb8a269aed6a6d2237341c5322284d1839c4907e65673",
+    "tests/test_incremental_eval.py": "31dc8481cb7ad1ea1c5856290057b1d003dd48ed66097fff44b1116a15719f9e",
+    "tests/test_native_frequency.py": "e139cc7085ca376165bd4dd83aa9f13d951cfd91ff9aab8a1cb6ca92bc14413c",
+    "tests/test_native_generation.py": "31faf30ad571ffcf2bd178a89e8c4ae52c3650469491fb922d2158321189f9d8",
+    "util/README_incremental_generation.md": "a256af385178236014dc024d26f3474c6b33a85865ed0bb5a6c3facbf63fc3fc",
+    "util/README_zh.md": "4a196c7f93c68a560e8433ce7f06f0e63dc1e9c22bd242ffece4117a98bf2e7f",
+    "util/check_pruning_artifacts.py": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce",
+    "util/gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975",
+    "util/main_eval.py": "320cd6f4c2155aae0e8637b7c9354af06a8c461a1abdf151759486e483c4ab3e",
+    "util/main_generation_server.py": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+    "util/merge_topk_logs.py": "d40bffaa069cfe6f7e7db7293bd522ea393def4fdc84d3516be9cd29ec0283fa",
+    "util/rebuild_model.py": "97bfcde2b3a1fe845d22ff6141ef6beb6c7bb1ddcc3957d131f7d7616ec57a1b",
+    "patches/full_test_default.patch": "fdb20e63a8d98f95624af41608a8bc43d63a29932c131041d7c873317620ae1d",
+    "patches/collection_v2_runner.patch": "98764b5119a70940489b93ee5683f6b559217874776b30fe4b92e93fc2d673e8",
+    "patches/generation_progress.patch": "dff3f6e7e42615a8e66a501b2a70d77c382cf1f9262e65c3c7a8526da5ef5603",
+    "patches/collection_startup_timeout.patch": "80cf341137122f1685a8b3739c87d404253e2ab23e26f298f4e3d860a54fd017",
+    "tests/test_generation_concurrency.py": "e5bcae8c3254d748c3615cc3bf82596a38d9d826418ab1474181532e93e6400d",
+    "patches/collection_concurrency.patch": "dad56687f8ec691c48d922ad8ca5fcda11aa35c8cd97fc7ba60d637394318164"
+  },
+  "full_test_default_update": {
+    "verified_at_utc": "2026-12-24T23:36:38.312372+00:00",
+    "default": "null (entire test.parquet)",
+    "shell_command_argument_checks": [
+      {
+        "input": null,
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": "",
+        "effective_selection": "null",
+        "selected_rows_for_standard_gsm8k": 1319
+      },
+      {
+        "input": ":8",
+        "effective_selection": ":8",
+        "selected_rows_for_standard_gsm8k": 8
+      },
+      {
+        "input": "[0,3,10]",
+        "effective_selection": "[0,3,10]",
+        "selected_rows_for_standard_gsm8k": 3
+      }
+    ],
+    "bash_syntax": "passed",
+    "bash_document_snippets_checked": 15,
+    "script_document_nonblank_lines_matched": 196,
+    "patch_roundtrip": "passed",
+    "scope": "Shell default/override propagation, dataset selection parser, documentation and patch checks only",
+    "previous_75_unit_tests": "Not rerun; Python utilities and test sources are unchanged",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/full_test_default_5d6e8a21"
+  },
+  "collection_v2_runner_update": {
+    "verified_at_utc": "2026-12-25T00:25:08.507878+00:00",
+    "required_environment": "VLLM_USE_V2_MODEL_RUNNER=1",
+    "shell_environment_checks": [
+      {
+        "outer_environment": null,
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "0",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      },
+      {
+        "outer_environment": "1",
+        "exported_value": "1",
+        "python_child_calls": 3,
+        "capture_flag_preserved": true
+      }
+    ],
+    "bash_syntax": "passed",
+    "bash_document_snippets_checked": 28,
+    "script_document_nonblank_lines_matched": 197,
+    "patch_roundtrip": "passed",
+    "scope": "Shell export propagation with stub Python children, inherited Popen environment, documentation and patch checks only",
+    "previous_75_unit_tests": "Not rerun; Python utilities and test sources are unchanged",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/collection_v2_runner_f34a7c90"
+  },
+  "generation_progress_update": {
+    "verified_at_utc": "2026-12-25T01:05:08.596366+00:00",
+    "unit_tests_passed": 75,
+    "progress_checks": {
+      "passed": 5,
+      "cases": [
+        {
+          "case": "three_successful_samples",
+          "total": 3,
+          "completed": 3,
+          "ids_displayed": [
+            0,
+            3,
+            10
+          ],
+          "closed": true,
+          "error": null
+        },
+        {
+          "case": "second_request_failure",
+          "total": 3,
+          "completed": 1,
+          "ids_displayed": [
+            0,
+            3
+          ],
+          "closed": true,
+          "error": "RuntimeError"
+        },
+        {
+          "case": "second_checkpoint_append_failure",
+          "total": 3,
+          "completed": 1,
+          "ids_displayed": [
+            0,
+            3
+          ],
+          "closed": true,
+          "error": "OSError"
+        },
+        {
+          "case": "invalid_routing_response",
+          "total": 3,
+          "completed": 0,
+          "ids_displayed": [
+            0
+          ],
+          "closed": true,
+          "error": "ValueError"
+        },
+        {
+          "case": "resume_counts_pending_only",
+          "total": 2,
+          "completed": 2,
+          "ids_displayed": [
+            3,
+            10
+          ],
+          "closed": true,
+          "error": null
+        }
+      ]
+    },
+    "tqdm_version": "4.70.2",
+    "tqdm_test_source": "Reference image Python 3.12 with its installed tqdm; staged code and CPU-only test data in container /tmp",
+    "python_compile": "passed",
+    "bash_document_snippets_checked": 28,
+    "project_and_official_patch_roundtrips": "passed",
+    "counter_semantics": "Only committed pending samples; starts after service readiness; excludes startup and prior results",
+    "scope": "CPU tests, simulated HTTP responses and checkpoint failures, real tqdm rendering; no model execution",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation"
+    ],
+    "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/.backups/generation_progress_94d7a12e"
+  },
+  "collection_startup_timeout_update": {
+    "verified_at_utc": "2026-12-25T01:56:24.620085+00:00",
+    "environment_checks": [
+      {
+        "input": null,
+        "engine_timeout": "1800",
+        "server_timeout": "2400",
+        "child_calls": 3
+      },
+      {
+        "input": [
+          "",
+          ""
+        ],
+        "engine_timeout": "1800",
+        "server_timeout": "2400",
+        "child_calls": 3
+      },
+      {
+        "input": [
+          "3600",
+          "4200"
+        ],
+        "engine_timeout": "3600",
+        "server_timeout": "4200",
+        "child_calls": 3
+      }
+    ],
+    "bash_syntax": "passed",
+    "script_document_nonblank_lines_matched": 72,
+    "patch_roundtrip": "passed",
+    "scope": "CPU shell stubs, exported child environment, command arguments, documentation and patch replay only",
+    "not_executed": [
+      "NPU inference",
+      "GSM8K accuracy evaluation",
+      "service restart"
+    ]
+  },
+  "collection_concurrency_update": {
+    "verified_at_utc": "2026-12-25T04:18:59.183208+00:00",
+    "unit_tests_passed": 84,
+    "shell_checks": [
+      {
+        "input": null,
+        "effective_concurrency": "32",
+        "child_calls": 3
+      },
+      {
+        "input": "",
+        "effective_concurrency": "32",
+        "child_calls": 3
+      },
+      {
+        "input": "1",
+        "effective_concurrency": "1",
+        "child_calls": 3
+      },
+      {
+        "input": "8",
+        "effective_concurrency": "8",
+        "child_calls": 3
+      },
+      {
+        "input": "32",
+        "effective_concurrency": "32",
+        "child_calls": 3
+      }
+    ],
+    "script_document_lines": 74,
+    "patch_roundtrip": "passed",
+    "official_patch_modes": [
+      "combined",
+      "separate"
+    ],
+    "default_request_concurrency": 32,
+    "benchmark_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/summary.json",
+    "benchmark": {
+      "started_utc": "2026-12-25T03:58:43.300131+00:00",
+      "platform": "Linux-5.10.0-216.0.0.115.oe2203sp4.aarch64-aarch64-with-glibc2.35",
+      "python": "3.12.16 (main, Oct 28 2026, 14:08:40) [GCC 11.4.0]",
+      "versions": {
+        "vllm": "0.30.0+empty",
+        "vllm-ascend": "0.30.0.post3.dev16+g7ca06f1da",
+        "aiohttp": "3.14.5",
+        "pandas": "3.0.6"
+      },
+      "server_url": "http://127.0.0.1:18030",
+      "model": "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+      "dataset": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+      "dataset_rows": 7473,
+      "source_hashes": {
+        "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+        "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+        "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+      },
+      "sampler": {
+        "n": 1,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "max_tokens": 512,
+        "seed": 0
+      },
+      "service_config_reference": {
+        "tp": 2,
+        "dp": 8,
+        "pp": 1,
+        "ep": true,
+        "max_model_len": 1024,
+        "max_num_batched_tokens": 1024,
+        "max_num_seqs": 48
+      },
+      "service_config_note": "Reference supplied by service owner; external-mode client does not verify it.",
+      "timing_scope": "Client startup/loading through last durable result; excludes server startup, warmup and subsequent integrity checks.",
+      "limitations": [
+        "Concurrent batching can alter sampled tokens despite the same seed; no numerical equivalence is claimed.",
+        "Native v0.30 shape/hash validation does not establish routed row/token alignment.",
+        "Compare ratios only within identical selected-ID groups; small windows are exploratory.",
+        "Service prefix caching is not reset between cases, so execution order can affect prefill/cache hit rates."
+      ],
+      "plan": [
+        {
+          "name": "small_c4",
+          "group": "small",
+          "concurrency": 4,
+          "selection": "64:68"
+        },
+        {
+          "name": "small_c1",
+          "group": "small",
+          "concurrency": 1,
+          "selection": "64:68"
+        },
+        {
+          "name": "scale_c32",
+          "group": "scale",
+          "concurrency": 32,
+          "selection": "64:96"
+        },
+        {
+          "name": "scale_c8",
+          "group": "scale",
+          "concurrency": 8,
+          "selection": "64:96"
+        }
+      ],
+      "cases": [
+        {
+          "name": "small_c4",
+          "group": "small",
+          "concurrency": 4,
+          "selection": "64:68",
+          "expected_ids": [
+            64,
+            65,
+            66,
+            67
+          ],
+          "status": "passed",
+          "output": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/responses.jsonl",
+          "health_before": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/health_before.txt"
+          },
+          "metrics_before": {
+            "status": 200,
+            "bytes": 248584,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/metrics_before.txt"
+          },
+          "generation": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "-u",
+              "/tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--model",
+              "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+              "--server-url",
+              "http://127.0.0.1:18030",
+              "--served-model-name",
+              "pruning-model",
+              "--output",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/responses.jsonl",
+              "--selection",
+              "64:68",
+              "--capture-routed-experts",
+              "--routes-dir",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes",
+              "--request-concurrency",
+              "4",
+              "--temperature",
+              "1.0",
+              "--top-p",
+              "1.0",
+              "--max-tokens",
+              "512",
+              "--seed",
+              "0",
+              "--layers",
+              "43",
+              "--experts",
+              "256",
+              "--experts-per-token",
+              "6",
+              "--hash-layers",
+              "3"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 -u /tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --model /mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16 --server-url http://127.0.0.1:18030 --served-model-name pruning-model --output /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/responses.jsonl --selection 64:68 --capture-routed-experts --routes-dir /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes --request-concurrency 4 --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3",
+            "started_utc": "2026-12-25T03:59:21.920915+00:00",
+            "ended_utc": "2026-12-25T04:01:54.153230+00:00",
+            "elapsed_s": 152.2318446598947,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/generation.log"
+          },
+          "metrics_after": {
+            "status": 200,
+            "bytes": 249191,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/metrics_after.txt"
+          },
+          "health_after": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/health_after.txt"
+          },
+          "source_hashes_after": {
+            "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+            "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+            "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+          },
+          "sources_unchanged": true,
+          "completed": 4,
+          "completed_ids_in_save_order": [
+            65,
+            64,
+            67,
+            66
+          ],
+          "prompt_tokens": 632,
+          "completion_tokens": 1346,
+          "per_sample_usage": [
+            {
+              "id": 65,
+              "prompt_tokens": 139,
+              "completion_tokens": 114,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes/id_65_a50deb6b720fc04bd614f3bf9852e1e259cd609d7d16c8024a05f968504ebab5.json.gz"
+            },
+            {
+              "id": 64,
+              "prompt_tokens": 152,
+              "completion_tokens": 208,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes/id_64_37c25b0cdd168a897effeb04024344efa819d7a77983f36193d42a5257610906.json.gz"
+            },
+            {
+              "id": 67,
+              "prompt_tokens": 177,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes/id_67_8e22f3598b396ea142a7029330b59838956a5f4d23440b20f4b134d5b74e6992.json.gz"
+            },
+            {
+              "id": 66,
+              "prompt_tokens": 164,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/routes/id_66_d3fd07def6ba183324042ffa58a2f192ca0755b24d289155bfdf6e7e921cb54a.json.gz"
+            }
+          ],
+          "exact_selected_ids_completed": true,
+          "integrity_check": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "/tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py",
+              "generation",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--results",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/responses.jsonl",
+              "--selection",
+              "64:68",
+              "--require-routes"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 /tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py generation --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --results /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/responses.jsonl --selection 64:68 --require-routes",
+            "started_utc": "2026-12-25T04:01:54.291862+00:00",
+            "ended_utc": "2026-12-25T04:01:55.057276+00:00",
+            "elapsed_s": 0.7649586801417172,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c4/integrity_check.log"
+          },
+          "samples_per_s": 0.02627571129376057,
+          "completion_tokens_per_s": 8.841776850350431
+        },
+        {
+          "name": "small_c1",
+          "group": "small",
+          "concurrency": 1,
+          "selection": "64:68",
+          "expected_ids": [
+            64,
+            65,
+            66,
+            67
+          ],
+          "status": "passed",
+          "output": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/responses.jsonl",
+          "health_before": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/health_before.txt"
+          },
+          "metrics_before": {
+            "status": 200,
+            "bytes": 249191,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/metrics_before.txt"
+          },
+          "generation": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "-u",
+              "/tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--model",
+              "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+              "--server-url",
+              "http://127.0.0.1:18030",
+              "--served-model-name",
+              "pruning-model",
+              "--output",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/responses.jsonl",
+              "--selection",
+              "64:68",
+              "--capture-routed-experts",
+              "--routes-dir",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes",
+              "--request-concurrency",
+              "1",
+              "--temperature",
+              "1.0",
+              "--top-p",
+              "1.0",
+              "--max-tokens",
+              "512",
+              "--seed",
+              "0",
+              "--layers",
+              "43",
+              "--experts",
+              "256",
+              "--experts-per-token",
+              "6",
+              "--hash-layers",
+              "3"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 -u /tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --model /mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16 --server-url http://127.0.0.1:18030 --served-model-name pruning-model --output /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/responses.jsonl --selection 64:68 --capture-routed-experts --routes-dir /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes --request-concurrency 1 --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3",
+            "started_utc": "2026-12-25T04:01:55.188924+00:00",
+            "ended_utc": "2026-12-25T04:08:01.575613+00:00",
+            "elapsed_s": 366.3860609200783,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/generation.log"
+          },
+          "metrics_after": {
+            "status": 200,
+            "bytes": 249993,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/metrics_after.txt"
+          },
+          "health_after": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/health_after.txt"
+          },
+          "source_hashes_after": {
+            "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+            "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+            "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+          },
+          "sources_unchanged": true,
+          "completed": 4,
+          "completed_ids_in_save_order": [
+            64,
+            65,
+            66,
+            67
+          ],
+          "prompt_tokens": 632,
+          "completion_tokens": 1259,
+          "per_sample_usage": [
+            {
+              "id": 64,
+              "prompt_tokens": 152,
+              "completion_tokens": 121,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes/id_64_78f3c93d1264b40d05713a0802c5c1decfa2e9e1899f63bc8597a4471c9d09ca.json.gz"
+            },
+            {
+              "id": 65,
+              "prompt_tokens": 139,
+              "completion_tokens": 114,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes/id_65_b0f75bed8e94962256bbd2601ec3748c4168d2e42e78bfb6a935d0637673fe63.json.gz"
+            },
+            {
+              "id": 66,
+              "prompt_tokens": 164,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes/id_66_4d93cdbec7d74d7b77ab3844714357d4850f15dd108677b098985c0e3af6a036.json.gz"
+            },
+            {
+              "id": 67,
+              "prompt_tokens": 177,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/routes/id_67_eae6a204a7815c235be01b0797b9d90a1827b3b62799b676328990a1400d15c4.json.gz"
+            }
+          ],
+          "exact_selected_ids_completed": true,
+          "integrity_check": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "/tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py",
+              "generation",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--results",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/responses.jsonl",
+              "--selection",
+              "64:68",
+              "--require-routes"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 /tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py generation --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --results /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/responses.jsonl --selection 64:68 --require-routes",
+            "started_utc": "2026-12-25T04:08:01.704215+00:00",
+            "ended_utc": "2026-12-25T04:08:02.470404+00:00",
+            "elapsed_s": 0.7655754000879824,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/small_c1/integrity_check.log"
+          },
+          "samples_per_s": 0.010917445903796381,
+          "completion_tokens_per_s": 3.4362660982199107
+        },
+        {
+          "name": "scale_c32",
+          "group": "scale",
+          "concurrency": 32,
+          "selection": "64:96",
+          "expected_ids": [
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95
+          ],
+          "status": "passed",
+          "output": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/responses.jsonl",
+          "health_before": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/health_before.txt"
+          },
+          "metrics_before": {
+            "status": 200,
+            "bytes": 249993,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/metrics_before.txt"
+          },
+          "generation": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "-u",
+              "/tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--model",
+              "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+              "--server-url",
+              "http://127.0.0.1:18030",
+              "--served-model-name",
+              "pruning-model",
+              "--output",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/responses.jsonl",
+              "--selection",
+              "64:96",
+              "--capture-routed-experts",
+              "--routes-dir",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes",
+              "--request-concurrency",
+              "32",
+              "--temperature",
+              "1.0",
+              "--top-p",
+              "1.0",
+              "--max-tokens",
+              "512",
+              "--seed",
+              "0",
+              "--layers",
+              "43",
+              "--experts",
+              "256",
+              "--experts-per-token",
+              "6",
+              "--hash-layers",
+              "3"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 -u /tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --model /mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16 --server-url http://127.0.0.1:18030 --served-model-name pruning-model --output /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/responses.jsonl --selection 64:96 --capture-routed-experts --routes-dir /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes --request-concurrency 32 --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3",
+            "started_utc": "2026-12-25T04:08:02.603732+00:00",
+            "ended_utc": "2026-12-25T04:10:38.046558+00:00",
+            "elapsed_s": 155.44217872992158,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/generation.log"
+          },
+          "metrics_after": {
+            "status": 200,
+            "bytes": 250144,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/metrics_after.txt"
+          },
+          "health_after": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/health_after.txt"
+          },
+          "source_hashes_after": {
+            "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+            "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+            "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+          },
+          "sources_unchanged": true,
+          "completed": 32,
+          "completed_ids_in_save_order": [
+            65,
+            79,
+            69,
+            71,
+            70,
+            86,
+            75,
+            88,
+            85,
+            74,
+            94,
+            64,
+            77,
+            93,
+            78,
+            81,
+            72,
+            68,
+            73,
+            91,
+            87,
+            82,
+            90,
+            76,
+            95,
+            66,
+            89,
+            67,
+            83,
+            80,
+            84,
+            92
+          ],
+          "prompt_tokens": 4868,
+          "completion_tokens": 10123,
+          "per_sample_usage": [
+            {
+              "id": 65,
+              "prompt_tokens": 139,
+              "completion_tokens": 114,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_65_cb84df5b955a73537f676bce9c4733f1a0bd371c885968f0a9ae3cb1b1ef60f4.json.gz"
+            },
+            {
+              "id": 79,
+              "prompt_tokens": 125,
+              "completion_tokens": 123,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_79_1400c4bda3b08f2d5b762fbb037149393ce98e27860d4550ac50abcb5d8777ed.json.gz"
+            },
+            {
+              "id": 69,
+              "prompt_tokens": 132,
+              "completion_tokens": 141,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_69_4ec2812a844e97211272fc9aa8911ed1b44a1367f6309d0ccdd398366ce349c9.json.gz"
+            },
+            {
+              "id": 71,
+              "prompt_tokens": 164,
+              "completion_tokens": 147,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_71_99a32d00a8c7e4c87fc56637b992d6b79d1c6f8f37130c7e5a3f1e0bbcec3235.json.gz"
+            },
+            {
+              "id": 70,
+              "prompt_tokens": 131,
+              "completion_tokens": 147,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_70_2c3d67437a6aba4cab7738c9deb5833951a5d16707693b2867c0a71035707897.json.gz"
+            },
+            {
+              "id": 86,
+              "prompt_tokens": 137,
+              "completion_tokens": 153,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_86_5aa21094c3cfc60a5dd38dce2c12500525a4fe69dea9cc57a03b8924cca29c44.json.gz"
+            },
+            {
+              "id": 75,
+              "prompt_tokens": 154,
+              "completion_tokens": 156,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_75_486e6a445fc5c7ae7d0cfbb4f2c6650010613bd53ad7caad57793584d99e03ad.json.gz"
+            },
+            {
+              "id": 88,
+              "prompt_tokens": 132,
+              "completion_tokens": 156,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_88_9cfa0cd8a19df5f2762ed2e6b0b25d8ac7fc9f51bf96c4997b9803dd6fbf2cfe.json.gz"
+            },
+            {
+              "id": 85,
+              "prompt_tokens": 159,
+              "completion_tokens": 166,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_85_18c62d169e7830d0fb45e210d8a313a7bc72f903e96e27846b6f6969376d189b.json.gz"
+            },
+            {
+              "id": 74,
+              "prompt_tokens": 152,
+              "completion_tokens": 198,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_74_121d032e6517dcc83f960db432db97e448bbf38b0b3044690677bd518a1923fe.json.gz"
+            },
+            {
+              "id": 94,
+              "prompt_tokens": 125,
+              "completion_tokens": 201,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_94_cef2f030003b9b09888e983dfb56af0f6c4636ee2c4bf68e1673b77e81d3a319.json.gz"
+            },
+            {
+              "id": 64,
+              "prompt_tokens": 152,
+              "completion_tokens": 202,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_64_ff7b3028ce1e7111f9971bb3838f597f44d2d6c075d63aeb2caa7936cdf5056f.json.gz"
+            },
+            {
+              "id": 77,
+              "prompt_tokens": 147,
+              "completion_tokens": 225,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_77_f3069c9208b93d085b95ebedf36d36a6409c7305496dd355d8d65081f83b76fd.json.gz"
+            },
+            {
+              "id": 93,
+              "prompt_tokens": 142,
+              "completion_tokens": 227,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_93_d0b26248852b69ba3f1f44139a8007b08b371f7343c775d4bac3ba86122bafdd.json.gz"
+            },
+            {
+              "id": 78,
+              "prompt_tokens": 157,
+              "completion_tokens": 258,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_78_4efb25ea82df1e6408f6b7c8029a266a476909d3e5fc19cc51bc8700b984bfa6.json.gz"
+            },
+            {
+              "id": 81,
+              "prompt_tokens": 198,
+              "completion_tokens": 259,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_81_16ad0120ccd408c949ba33bc036e1f8251b6714684af2f12bff470774f30e296.json.gz"
+            },
+            {
+              "id": 72,
+              "prompt_tokens": 184,
+              "completion_tokens": 269,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_72_c42e10c32199cefc36091544d642f01cadf96ca23a6a31a1c4af0cf858a02d8a.json.gz"
+            },
+            {
+              "id": 68,
+              "prompt_tokens": 152,
+              "completion_tokens": 325,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_68_3fa9c5550282b4fa9f6d7e4731b475bfe97bb69c084c26ee88d15cf7f58f588b.json.gz"
+            },
+            {
+              "id": 73,
+              "prompt_tokens": 168,
+              "completion_tokens": 327,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_73_0d384606bc25918fb227b2ab1a5801d9f98619a27456bb19c2495dea5ded0670.json.gz"
+            },
+            {
+              "id": 91,
+              "prompt_tokens": 172,
+              "completion_tokens": 394,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_91_e61fbacfd05e783ec38efbf7e39e4e4b3f04e8d963375ce0ba2331bfd6c6cac7.json.gz"
+            },
+            {
+              "id": 87,
+              "prompt_tokens": 147,
+              "completion_tokens": 430,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_87_7a978e06fe60452e3028f4c79b516e3129279631ea69910b0d6e57e5a6c8c785.json.gz"
+            },
+            {
+              "id": 82,
+              "prompt_tokens": 138,
+              "completion_tokens": 446,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_82_45224b3eb5235a1d93fe97d1eb5379779019e5bfc36e5c6f0d1c390df05ed30a.json.gz"
+            },
+            {
+              "id": 90,
+              "prompt_tokens": 148,
+              "completion_tokens": 457,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_90_b1358af28ebd2cfcd20cf0f26f809cf9aeffcc16670352bbc9819d07a74613e5.json.gz"
+            },
+            {
+              "id": 76,
+              "prompt_tokens": 126,
+              "completion_tokens": 506,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_76_f31697bca5595ff7b94fb34ffbd7c566c6b1e7e87e6edcc466a83c32ccd852ea.json.gz"
+            },
+            {
+              "id": 95,
+              "prompt_tokens": 156,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_95_711ddeacc3e8e266140cbec4b3d30da10eb42a696d502a6a5224b1f205a43296.json.gz"
+            },
+            {
+              "id": 66,
+              "prompt_tokens": 164,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_66_73fd04adcced2d9e9a8b3c62c21ad9c684b68a74bb25578dc7939ccc5d483d58.json.gz"
+            },
+            {
+              "id": 89,
+              "prompt_tokens": 156,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_89_74df3ac341b6a2378f15cbce8acabbfa16503ddacd64e79a7469aaf9eacf9981.json.gz"
+            },
+            {
+              "id": 67,
+              "prompt_tokens": 177,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_67_31c0eb2dad0465a5514b03caa615b86dfb29c7f427793e47b6db6758cab8ae75.json.gz"
+            },
+            {
+              "id": 83,
+              "prompt_tokens": 159,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_83_be23f2f1a189caf4e4e23d583ecc3e972175e6ef12e89123d8eb182041f17ddf.json.gz"
+            },
+            {
+              "id": 80,
+              "prompt_tokens": 155,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_80_24d24f4fbbc93c6f55a0ca8826a7d2b4f038d6e465c98e2e084c02a13095b29a.json.gz"
+            },
+            {
+              "id": 84,
+              "prompt_tokens": 153,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_84_4287fadeae7f11c2c5dc583a77cd79a22d084857e90b4053d763c58d473e7bf9.json.gz"
+            },
+            {
+              "id": 92,
+              "prompt_tokens": 167,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/routes/id_92_21fb1ed17d6b50d17a426eda5b6190de0cd366a3cd519e92f235f4b1a739261b.json.gz"
+            }
+          ],
+          "exact_selected_ids_completed": true,
+          "integrity_check": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "/tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py",
+              "generation",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--results",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/responses.jsonl",
+              "--selection",
+              "64:96",
+              "--require-routes"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 /tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py generation --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --results /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/responses.jsonl --selection 64:96 --require-routes",
+            "started_utc": "2026-12-25T04:10:38.262177+00:00",
+            "ended_utc": "2026-12-25T04:10:39.027979+00:00",
+            "elapsed_s": 0.7652954100631177,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c32/integrity_check.log"
+          },
+          "samples_per_s": 0.20586433014168898,
+          "completion_tokens_per_s": 65.12389418825992
+        },
+        {
+          "name": "scale_c8",
+          "group": "scale",
+          "concurrency": 8,
+          "selection": "64:96",
+          "expected_ids": [
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95
+          ],
+          "status": "passed",
+          "output": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/responses.jsonl",
+          "health_before": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/health_before.txt"
+          },
+          "metrics_before": {
+            "status": 200,
+            "bytes": 250144,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/metrics_before.txt"
+          },
+          "generation": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "-u",
+              "/tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--model",
+              "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+              "--server-url",
+              "http://127.0.0.1:18030",
+              "--served-model-name",
+              "pruning-model",
+              "--output",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/responses.jsonl",
+              "--selection",
+              "64:96",
+              "--capture-routed-experts",
+              "--routes-dir",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes",
+              "--request-concurrency",
+              "8",
+              "--temperature",
+              "1.0",
+              "--top-p",
+              "1.0",
+              "--max-tokens",
+              "512",
+              "--seed",
+              "0",
+              "--layers",
+              "43",
+              "--experts",
+              "256",
+              "--experts-per-token",
+              "6",
+              "--hash-layers",
+              "3"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 -u /tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --model /mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16 --server-url http://127.0.0.1:18030 --served-model-name pruning-model --output /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/responses.jsonl --selection 64:96 --capture-routed-experts --routes-dir /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes --request-concurrency 8 --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3",
+            "started_utc": "2026-12-25T04:10:39.152256+00:00",
+            "ended_utc": "2026-12-25T04:17:36.128593+00:00",
+            "elapsed_s": 416.97565772011876,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/generation.log"
+          },
+          "metrics_after": {
+            "status": 200,
+            "bytes": 250529,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/metrics_after.txt"
+          },
+          "health_after": {
+            "status": 200,
+            "bytes": 0,
+            "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/health_after.txt"
+          },
+          "source_hashes_after": {
+            "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+            "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+            "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+          },
+          "sources_unchanged": true,
+          "completed": 32,
+          "completed_ids_in_save_order": [
+            70,
+            69,
+            65,
+            71,
+            64,
+            68,
+            75,
+            74,
+            73,
+            72,
+            79,
+            77,
+            66,
+            67,
+            76,
+            78,
+            85,
+            82,
+            81,
+            86,
+            88,
+            84,
+            80,
+            87,
+            83,
+            91,
+            93,
+            94,
+            89,
+            90,
+            92,
+            95
+          ],
+          "prompt_tokens": 4868,
+          "completion_tokens": 9235,
+          "per_sample_usage": [
+            {
+              "id": 70,
+              "prompt_tokens": 131,
+              "completion_tokens": 100,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_70_f70a18cab7eb396c6691c2f7e3e6f69ae21bb71d4ea730efc12285de5aae2566.json.gz"
+            },
+            {
+              "id": 69,
+              "prompt_tokens": 132,
+              "completion_tokens": 101,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_69_9088fdbc55e28d8b7f630dfddc51e191d21823bfeec94027e95ee572811565ad.json.gz"
+            },
+            {
+              "id": 65,
+              "prompt_tokens": 139,
+              "completion_tokens": 114,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_65_c4838b003bfd77e5a92f349fa3607a7a42bde227b2dae52cd68b6dfe2789fc69.json.gz"
+            },
+            {
+              "id": 71,
+              "prompt_tokens": 164,
+              "completion_tokens": 140,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_71_ddb508e77755083b39575fd9ac07218fa21d4d3148f878abd98c25f746681ff2.json.gz"
+            },
+            {
+              "id": 64,
+              "prompt_tokens": 152,
+              "completion_tokens": 208,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_64_642735cbcc8c1e8ef1797fb1083b0a0423e136d9371a87a622603c44f5a4d9a9.json.gz"
+            },
+            {
+              "id": 68,
+              "prompt_tokens": 152,
+              "completion_tokens": 279,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_68_8c35bda74abcb89381d59f3c199e943d8de47cd17671e9000ffe8cfbf6c36026.json.gz"
+            },
+            {
+              "id": 75,
+              "prompt_tokens": 154,
+              "completion_tokens": 145,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_75_393dde1130df20d1b9614483e70a2a989990c959b13deb8f1c0531394dcf8955.json.gz"
+            },
+            {
+              "id": 74,
+              "prompt_tokens": 152,
+              "completion_tokens": 198,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_74_ead7a062a5ed0b7dba6be9949aac58dd7dc66efbccc3c7e37e5a92506ca0a8ed.json.gz"
+            },
+            {
+              "id": 73,
+              "prompt_tokens": 168,
+              "completion_tokens": 237,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_73_1a091fbfeb8f7fc86dfd3e9d47bad8ef87c0c0eaf8f15a712c9636476d9e65d6.json.gz"
+            },
+            {
+              "id": 72,
+              "prompt_tokens": 184,
+              "completion_tokens": 332,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_72_eda2446eff5c3fea00d9f724aa3bcbe1067721ad808e2fea3a83115fb0acd190.json.gz"
+            },
+            {
+              "id": 79,
+              "prompt_tokens": 125,
+              "completion_tokens": 123,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_79_d38caf553509a489efeb0814f5045279f5184cdf145898d656961f1cc0dcaef0.json.gz"
+            },
+            {
+              "id": 77,
+              "prompt_tokens": 147,
+              "completion_tokens": 225,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_77_dfdcaa204819eac38e6dda2d1f18828d625d3737a9148b25e41b2e74b18a4343.json.gz"
+            },
+            {
+              "id": 66,
+              "prompt_tokens": 164,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_66_c650a1f0840c879ecef3e48de3db9bfcceb20f6f0b1a9d577a0cee52cacf9f69.json.gz"
+            },
+            {
+              "id": 67,
+              "prompt_tokens": 177,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_67_be2310fd66389821a0a434fe89d4216a5516d5db9af9ba0f91336016611fcf01.json.gz"
+            },
+            {
+              "id": 76,
+              "prompt_tokens": 126,
+              "completion_tokens": 418,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_76_f644ddecbbd45176173b1af2327ed04c829662db2602fa13b6c10eb01fed4cf3.json.gz"
+            },
+            {
+              "id": 78,
+              "prompt_tokens": 157,
+              "completion_tokens": 360,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_78_a205f784d0ba7530a899ba57889f1e59ee6e69373af0fb18a7a34c9995fcaf7c.json.gz"
+            },
+            {
+              "id": 85,
+              "prompt_tokens": 159,
+              "completion_tokens": 166,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_85_4e061271222fc228f064a2918dd578f079e1291fab9504fdc6867ce35cc07132.json.gz"
+            },
+            {
+              "id": 82,
+              "prompt_tokens": 138,
+              "completion_tokens": 240,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_82_604db8ac12ae4eefb63d64375307c00850d0b8471794fcfa743d4935bb656c96.json.gz"
+            },
+            {
+              "id": 81,
+              "prompt_tokens": 198,
+              "completion_tokens": 264,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_81_33afb7a0a15b2b24ab5ab0a9ca74d36a575da8c47ff04c98faad790dd52fe7ad.json.gz"
+            },
+            {
+              "id": 86,
+              "prompt_tokens": 137,
+              "completion_tokens": 151,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_86_1c4512d8603b9565a7a055740f7d83d237aed228611e6c6196ca59efd6fc1bbe.json.gz"
+            },
+            {
+              "id": 88,
+              "prompt_tokens": 132,
+              "completion_tokens": 105,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_88_9322f21cfbec58958ad3211eee6dde7e5e8b95dd1eef083e0993266e75db7c50.json.gz"
+            },
+            {
+              "id": 84,
+              "prompt_tokens": 153,
+              "completion_tokens": 314,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_84_3f74530e599b3c9797e0fcb0e29d8bab4a91531042619b223e209c25f46c87cf.json.gz"
+            },
+            {
+              "id": 80,
+              "prompt_tokens": 155,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_80_87e684b2b17164b2ad5189bd193b1832b0a4449f61b153def331c9439721ccc7.json.gz"
+            },
+            {
+              "id": 87,
+              "prompt_tokens": 147,
+              "completion_tokens": 251,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_87_685b3202e52b22cd2457b0328e3a9e77c019c337baa8a554e7c301e8a441b1c2.json.gz"
+            },
+            {
+              "id": 83,
+              "prompt_tokens": 159,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_83_359e1dbf5681d2e4ab2eeb63710d553b2390dde8df16a51ee26214eb0cdcec7d.json.gz"
+            },
+            {
+              "id": 91,
+              "prompt_tokens": 172,
+              "completion_tokens": 240,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_91_7dc8f0a3803e779e2ff0c6f8b71ede20e217a2940b7c741adb839efe2069ad9e.json.gz"
+            },
+            {
+              "id": 93,
+              "prompt_tokens": 142,
+              "completion_tokens": 227,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_93_9f1f3907eb2534708739770dee9592317d70f32313b604310805ac2f2b64133b.json.gz"
+            },
+            {
+              "id": 94,
+              "prompt_tokens": 125,
+              "completion_tokens": 201,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_94_1d4ee570282d582cb9652c355c066a30af209d8328a92ff042680ba01b8e8769.json.gz"
+            },
+            {
+              "id": 89,
+              "prompt_tokens": 156,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_89_f19f486d4060b508712921bd58c1e35ca69cea7f8a3ae6f3c5d4976b05709553.json.gz"
+            },
+            {
+              "id": 90,
+              "prompt_tokens": 148,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_90_a6e2d53992acc7fbe3fb694bd4094e523443e08175dd930909cda4714cdc5a9f.json.gz"
+            },
+            {
+              "id": 92,
+              "prompt_tokens": 167,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_92_6e3ef3e5f65c6cfa793b0f2c8706b489ed550b8d704d3e73c6f0146db34d7714.json.gz"
+            },
+            {
+              "id": 95,
+              "prompt_tokens": 156,
+              "completion_tokens": 512,
+              "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/routes/id_95_937578dbdea9f3da3aa1f0bdaf4c3f72f2ab7c8f54fc1869bf75f5db60d84137.json.gz"
+            }
+          ],
+          "exact_selected_ids_completed": true,
+          "integrity_check": {
+            "command": [
+              "/usr/local/python3.12.16/bin/python3",
+              "/tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py",
+              "generation",
+              "--dataset",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+              "--results",
+              "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/responses.jsonl",
+              "--selection",
+              "64:96",
+              "--require-routes"
+            ],
+            "command_display": "/usr/local/python3.12.16/bin/python3 /tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py generation --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --results /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/responses.jsonl --selection 64:96 --require-routes",
+            "started_utc": "2026-12-25T04:17:36.361009+00:00",
+            "ended_utc": "2026-12-25T04:17:37.177096+00:00",
+            "elapsed_s": 0.815603069961071,
+            "exit_code": 0,
+            "timed_out": false,
+            "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/scale_c8/integrity_check.log"
+          },
+          "samples_per_s": 0.07674308897302334,
+          "completion_tokens_per_s": 22.147575833308455
+        }
+      ],
+      "status": "passed",
+      "warmup": {
+        "name": "warmup",
+        "group": "warmup",
+        "concurrency": 1,
+        "selection": "64:65",
+        "expected_ids": [
+          64
+        ],
+        "status": "passed",
+        "output": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/responses.jsonl",
+        "health_before": {
+          "status": 200,
+          "bytes": 0,
+          "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/health_before.txt"
+        },
+        "metrics_before": {
+          "status": 200,
+          "bytes": 246746,
+          "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/metrics_before.txt"
+        },
+        "generation": {
+          "command": [
+            "/usr/local/python3.12.16/bin/python3",
+            "-u",
+            "/tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py",
+            "--dataset",
+            "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+            "--model",
+            "/mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16",
+            "--server-url",
+            "http://127.0.0.1:18030",
+            "--served-model-name",
+            "pruning-model",
+            "--output",
+            "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/responses.jsonl",
+            "--selection",
+            "64:65",
+            "--capture-routed-experts",
+            "--routes-dir",
+            "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/routes",
+            "--request-concurrency",
+            "1",
+            "--temperature",
+            "1.0",
+            "--top-p",
+            "1.0",
+            "--max-tokens",
+            "512",
+            "--seed",
+            "0",
+            "--layers",
+            "43",
+            "--experts",
+            "256",
+            "--experts-per-token",
+            "6",
+            "--hash-layers",
+            "3"
+          ],
+          "command_display": "/usr/local/python3.12.16/bin/python3 -u /tmp/collection_perf_stage_3e816b7a/util/main_generation_server.py --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --model /mnt/share/m00955517/models/DeepSeek-V4-Flash-bf16 --server-url http://127.0.0.1:18030 --served-model-name pruning-model --output /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/responses.jsonl --selection 64:65 --capture-routed-experts --routes-dir /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/routes --request-concurrency 1 --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3",
+          "started_utc": "2026-12-25T03:58:43.444347+00:00",
+          "ended_utc": "2026-12-25T03:59:20.966047+00:00",
+          "elapsed_s": 37.52123707998544,
+          "exit_code": 0,
+          "timed_out": false,
+          "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/generation.log"
+        },
+        "metrics_after": {
+          "status": 200,
+          "bytes": 248584,
+          "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/metrics_after.txt"
+        },
+        "health_after": {
+          "status": 200,
+          "bytes": 0,
+          "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/health_after.txt"
+        },
+        "source_hashes_after": {
+          "dataset": "b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320",
+          "generator": "8bf7b580b856ecfcdfd0b4efc88069e83ed7ca7d7e2d00fa3ef7f4e4abc41400",
+          "checker": "7eaf1a3cc7e99bd9c51d4ae47831c193a75c8f167662d3ab3a44c4c04dc65fce"
+        },
+        "sources_unchanged": true,
+        "completed": 1,
+        "completed_ids_in_save_order": [
+          64
+        ],
+        "prompt_tokens": 152,
+        "completion_tokens": 121,
+        "per_sample_usage": [
+          {
+            "id": 64,
+            "prompt_tokens": 152,
+            "completion_tokens": 121,
+            "artifact": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/routes/id_64_a775ef98cd6f7fc4b9e29abab003a69f33bba50af29a4ccd3245bc36eb4f1de4.json.gz"
+          }
+        ],
+        "exact_selected_ids_completed": true,
+        "integrity_check": {
+          "command": [
+            "/usr/local/python3.12.16/bin/python3",
+            "/tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py",
+            "generation",
+            "--dataset",
+            "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet",
+            "--results",
+            "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/responses.jsonl",
+            "--selection",
+            "64:65",
+            "--require-routes"
+          ],
+          "command_display": "/usr/local/python3.12.16/bin/python3 /tmp/collection_perf_stage_3e816b7a/util/check_pruning_artifacts.py generation --dataset /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/train.parquet --results /mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/responses.jsonl --selection 64:65 --require-routes",
+          "started_utc": "2026-12-25T03:59:21.082010+00:00",
+          "ended_utc": "2026-12-25T03:59:21.797410+00:00",
+          "elapsed_s": 0.7149208299815655,
+          "exit_code": 0,
+          "timed_out": false,
+          "log": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/collection_perf_3e816b7a/bench/warmup/integrity_check.log"
+        },
+        "samples_per_s": 0.02665157329083426,
+        "completion_tokens_per_s": 3.224840368190945
+      },
+      "comparison_groups": {
+        "small": {
+          "selected_ids": [
+            64,
+            65,
+            66,
+            67
+          ],
+          "ranked": [
+            {
+              "name": "small_c4",
+              "concurrency": 4,
+              "samples_per_s": 0.02627571129376057,
+              "completion_tokens_per_s": 8.841776850350431
+            },
+            {
+              "name": "small_c1",
+              "concurrency": 1,
+              "samples_per_s": 0.010917445903796381,
+              "completion_tokens_per_s": 3.4362660982199107
+            }
+          ]
+        },
+        "scale": {
+          "selected_ids": [
+            64,
+            65,
+            66,
+            67,
+            68,
+            69,
+            70,
+            71,
+            72,
+            73,
+            74,
+            75,
+            76,
+            77,
+            78,
+            79,
+            80,
+            81,
+            82,
+            83,
+            84,
+            85,
+            86,
+            87,
+            88,
+            89,
+            90,
+            91,
+            92,
+            93,
+            94,
+            95
+          ],
+          "ranked": [
+            {
+              "name": "scale_c32",
+              "concurrency": 32,
+              "samples_per_s": 0.20586433014168898,
+              "completion_tokens_per_s": 65.12389418825992
+            },
+            {
+              "name": "scale_c8",
+              "concurrency": 8,
+              "samples_per_s": 0.07674308897302334,
+              "completion_tokens_per_s": 22.147575833308455
+            }
+          ]
+        }
+      },
+      "ended_utc": "2026-12-25T04:17:37.188648+00:00"
+    },
+    "original_checkpoint": {
+      "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/train_responses.jsonl",
+      "sha256": "1001836291bf712b45fc4c2eff04bbf3b3988222e6fd8df0fea0c806c266eae0",
+      "count": 64,
+      "ids": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63
+      ],
+      "integrity_exit": 0,
+      "integrity_log": "{\"generation_checks\": \"passed\", \"dataset_rows\": 7473, \"selected_rows\": 64, \"selected_completed\": 64, \"total_completed_records\": 64, \"completed_outside_selection\": 0, \"dataset_sha256\": \"b8825a3b7477e5d511c7e6c8b82ea6472769dfff981a0e51bee00504dff18320\", \"validated_route_artifacts\": 64, \"scope\": \"generation completeness, dataset identity and optional native route artifacts; no accuracy scoring\"}\n"
+    },
+    "scope": "Small-window NPU generation throughput with native route artifact integrity, plus CPU orchestration and patch checks; no routed token alignment or full pruning quality validation"
+  }
+}

@@ -1,0 +1,2352 @@
+--- a/README_zh.md
++++ b/README_zh.md
+@@ -41,7 +41,6 @@
+ │   ├── 02_collect_experts.sh         # 原生服务、逐题采集与评分
+ │   ├── 03_prune_model.sh             # 按提交结果统计频次并裁剪
+ │   ├── 04_test_pruned.sh             # 裁剪模型生成与评分
+-│   ├── _vllm_service.sh              # 两个阶段共用的服务启停
+ │   └── README_scripts_zh.md          # 脚本逐行说明
+ ├── util/                            # 生成、评分、频次、裁剪与检查工具
+ ├── patches/                         # 可审查补丁及说明
+@@ -95,23 +94,29 @@
+ bash "$PROJECT_ROOT/script/02_collect_experts.sh"
+ ```
+ 
+-脚本通过 `_vllm_service.sh` 启动独立 `vllm serve`，关键参数如下，完整参数以脚本为准：
+-
+-```bash
+-vllm serve "$SOURCE_MODEL" \
+-  --host 127.0.0.1 --port 8000 --served-model-name pruning-model \
++脚本直接调用 `util/main_generation_server.py`。生成器默认在内部启动 `vllm serve` 子进程，待 `/health` 就绪后逐题请求，结束时清理自身服务。也可直接调用同一个 Python 入口：
++
++```bash
++python3 "$PROJECT_ROOT/util/main_generation_server.py" \
++  --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
++  --output "$RUN_DIR/train_responses.jsonl" --selection null \
++  --capture-routed-experts --routes-dir "$RUN_DIR/routed_experts" \
++  --served-model-name pruning-model --server-port 8000 \
++  --server-log "$RUN_DIR/collection_vllm.log" --server-start-timeout 1800 \
++  --npu-count 16 \
+   --tensor-parallel-size 2 --data-parallel-size 8 \
+-  --pipeline-parallel-size 1 --enable-expert-parallel \
+-  --dtype bfloat16 --load-format safetensors --trust-remote-code \
+-  --enforce-eager --enable-prefix-caching \
++  --pipeline-parallel-size 1 \
+   --max-model-len 1024 --max-num-seqs 48 \
+   --max-num-batched-tokens 1024 --gpu-memory-utilization 0.8 \
+-  --seed 0 --enable-return-routed-experts
+-```
+-
+-服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。客户端逐题请求，因此 DP8 不代表同时生成 8 题。脚本先检查端口空闲，仅管理自身启动的进程组，正常结束或失败时清理自己的服务，不连接或终止已有服务。设备、TP、DP、PP 数量必须一致，实际通信配置仍须符合所在主机环境。
+-
+-`util/main_generation_server.py` 现为 HTTP 客户端，**不再启动 verl/Ray 服务，也不使用 Hydra 生成参数**。它调用 `/v1/chat/completions`，固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
++  --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 \
++  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
++```
++
++生成器自启服务时固定使用本机 `127.0.0.1`，启用 BF16、safetensors、`trust_remote_code`、eager、prefix caching 和 expert parallel；采集模式额外传入 `--enable-return-routed-experts`。服务共用 16 个设备，包含 8 个 TP2 推理组；EP 跨对应设备分布专家。逐题请求意味着 DP8 不代表同时生成 8 题。设备数须等于 TP×DP×PP，实际通信配置仍须符合所在主机环境。
++
++生成器先验证数据集、checkpoint 和已提交路由；没有待生成样例时直接结束，不启动服务。有待生成样例时检查端口空闲，检测服务提前退出和启动超时，再等待 HTTP 就绪。它仅管理自身启动的进程组，正常结束、异常或收到中断信号时清理该组。显式传入 `--server-url http://127.0.0.1:8000` 可连接外部已有服务，此模式不启动或终止服务，调用方须自行保证启动参数满足采集要求。
++
++`main_generation_server.py` 内部启动原生 vLLM 服务，通过 `/v1/chat/completions` 顺序推理，不使用 verl/Ray rollout 或 Hydra 生成参数。每题固定 `n=1`、非流式，并请求 `routed_experts_prompt_start=0`。每题响应必须实际携带原生路由；仅服务成功启动或开关存在不算采集成功。
+ 
+ 默认采集全部 train，temperature/top-p 为 1、max-tokens 为 512、seed 为 0。`PROMPT_LENGTH=512` 用于默认总长度预算，不截断输入；超长请求由服务拒绝，应先统一调整准备检查和采集预算。
+ 
+@@ -156,11 +161,11 @@
+ 
+ 续跑先检查完整原始数据集的 SHA256、输入内容、模型路径和采样配置，采集模式还检查原生元数据及所有已提交响应文件。数据 SHA 不同、响应丢失/篡改、数组不合法或配置不匹配时，在写入 checkpoint 和发送新请求前报错。单文件的指纹就是其文件 SHA256；重复 `--dataset` 时按参数顺序拼接并计算组合指纹。
+ 
+-旧 `TOPK_SAVE_PATH` 方法生成的 checkpoint 缺少原生路由文件，**不能作为新采集的已完成结果续用**。它仍可用于文本评分；原生采集应使用新的 `RUN_DIR`。迁移 checkpoint 时必须保留其引用的路由文件及绝对路径，仅复制 JSONL 不够。服务可能已被阶段脚本启动，但客户端身份检查失败时不会开始样例生成。
++旧 `TOPK_SAVE_PATH` 方法生成的 checkpoint 缺少原生路由文件，**不能作为新采集的已完成结果续用**。它仍可用于文本评分；原生采集应使用新的 `RUN_DIR`。迁移 checkpoint 时必须保留其引用的路由文件及绝对路径，仅复制 JSONL 不够。默认自启模式在身份检查通过后才启动服务；身份检查失败时不会启动 vLLM。
+ 
+ ### 2.3 准确率与采集检查
+ 
+-`02` 结束后先停止自有服务，再检查所选 ID 是否全部完成、路由引用是否有效，然后运行评分：
++生成器返回前停止自身启动的服务；`02` 随后检查所选 ID 是否全部完成、路由引用是否有效，再运行评分：
+ 
+ ```bash
+ python3 "$PROJECT_ROOT/util/main_eval.py" \
+@@ -207,7 +212,7 @@
+ TOP_N=32 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ ```
+ 
+-`04` 默认在 8001 端口启动裁剪模型，不开启路由返回；仍使用同一 HTTP 客户端逐题增量保存，随后停止服务并评分。保留完整 test 的 SHA256 和原始行 ID，不创建 8 题的临时数据集。
++`04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。生成器逐题增量保存，返回前清理自身服务，脚本随后评分。保留完整 test 的 SHA256 和原始行 ID，不创建 8 题的临时数据集。
+ 
+ 调整 Top n 时须重新匹配专家并行：例如 Top8 不应沿用 EP16，可在 `04` 配置 `NPU_COUNT=8 TP_SIZE=2 DP_SIZE=4 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`。这不改变源模型采集阶段的 16 设备配置。具体布局仍须满足所用 Ascend 内核约束。
+ 
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -1,6 +1,6 @@
+ # 补丁用途与适用基线
+ 
+-当前专家采集流程使用 `vllm serve --enable-return-routed-experts`，通过 HTTP 响应取得 `choices[0].routed_experts`，再按原始样例 ID 保存响应、汇总频次并裁剪。运行入口直接使用项目 `util/` 下的 Python 文件，脚本不会自动修改已安装的 vLLM、vLLM-Ascend 或 verl。
++当前专家采集流程由 `util/main_generation_server.py` 启动 `vllm serve --enable-return-routed-experts`，等待服务就绪后通过 HTTP 响应取得 `choices[0].routed_experts`，再按原始样例 ID 保存响应、汇总频次并裁剪。运行入口直接使用项目 `util/` 下的 Python 文件，脚本不会自动修改已安装的 vLLM、vLLM-Ascend 或 verl。
+ 
+ 本方法不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或向模型前向过程插入保存 hook，也不使用 `TOPK_SAVE_PATH`。`vllm-ascend_013.patch` 和 `TOPK_SAVE_PATH` 属于写 rank TXT 的旧流程；私有 `capture_patch.py` 是另一种运行时捕获适配，不能等同于官方原生支持。当前汇总程序不读取 TXT，也不把旧结果缺少的路由记录补成零。
+ 
+@@ -16,7 +16,7 @@
+ 
+ | 补丁 | 修改对象 | 用途 |
+ | --- | --- | --- |
+-| `main_generation_server_v0.10.0.patch` | `verl/trainer/main_generation_server.py` | 将官方脚本转换为当前单样例顺序生成、索引选择、增量 JSONL、SHA256 续跑校验及原生路由响应保存版本。对应项目的 `util/main_generation_server.py`。 |
++| `main_generation_server_v0.10.0.patch` | `verl/trainer/main_generation_server.py` | 将官方脚本转换为当前服务自启、单样例顺序生成、索引选择、增量 JSONL、SHA256 续跑校验及原生路由响应保存版本。对应项目的 `util/main_generation_server.py`。 |
+ | `main_eval_v0.10.0.patch` | `verl/trainer/main_eval.py` | 适配增量 JSONL、原始行位置 ID、数据集身份校验及准确率报告。对应 `util/main_eval.py`。 |
+ | `incremental_generation_v0.10.0.patch` | 上述两个文件 | 前两个补丁的合并版本，便于统一审核或应用。 |
+ 
+@@ -52,6 +52,14 @@
+ 
+ 迁移补丁只适用于它记录的旧版文件。对其他工作副本应先核实基线并检查补丁，不能根据文件名相同就重复应用。项目当前文件已经包含迁移结果，无需再次应用。
+ 
++## 服务启动回迁补丁
++
++`generation_service_startup.patch` 记录将服务启动从 `script/_vllm_service.sh` 移回 `util/main_generation_server.py` 的修改，包括采集与测试脚本、文档、测试，以及更新后的官方基线补丁。基线是此次回迁前的项目快照。应用前先执行 `git apply --check`；当前项目已经包含修改，无需再次应用。
++
++Python 默认自行启动和清理服务；传入 `--server-url` 时连接外部服务，并由外部管理其生命周期。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
++
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，先应用它，再应用 `generation_service_startup.patch`。直接从官方 verl 固定提交复现两个 Python 工具时，使用已更新的官方基线补丁即可。
++
+ ## 保留的数据集准备补丁
+ 
+ | 补丁 | 历史修改 | 使用边界 |
+--- a/patches/incremental_generation_v0.10.0.patch
++++ b/patches/incremental_generation_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,710 @@
++@@ -11,183 +11,957 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -11,7 +11,8 @@
+ +dataset row position as id, the full dataset SHA256, original metadata, and
+ +exactly one response. With --capture-routed-experts, each committed result
+ +references an immutable raw HTTP response containing the native base64 NPY
+-+expert IDs. Start vLLM separately with --enable-return-routed-experts.
+++expert IDs. By default this entry point starts and stops its own vLLM HTTP
+++service. Pass --server-url only to use an independently managed service.
+  """
+ -Generate responses given a dataset of prompts
+ -"""
+@@ -23,6 +24,7 @@
+ +import base64
+ +import gzip
+ +import hashlib
+++import importlib.metadata
+ +import importlib.util
+ +import io
+ +import json
+@@ -61,13 +63,252 @@
+ -            config=rollout_config,
+ -            model_config=model_config,
+ -            gpus_per_node=config.trainer.n_gpus_per_node,
+++import re
+++import shlex
+++import shutil
+++import signal
+++import socket
+++import subprocess
+ +import time
+++import urllib.error
+++import urllib.request
+ +import warnings
+ +from collections.abc import Mapping
+++from contextlib import contextmanager
+ +from pathlib import Path
+ +
+ +UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ +ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
+++
+++
+++class LocalVllmService:
+++    """Own one local vLLM process group, including startup and failure cleanup.
+++
+++    This Linux/Ascend lifecycle never attaches to an occupied port and never
+++    sends signals to processes outside the session created by this object.
+++    """
+++
+++    def __init__(self, args, model_path, *, stop_timeout=30.0):
+++        self.args = args
+++        self.model_path = str(model_path)
+++        self.port = getattr(args, "server_port", 8000)
+++        self.url = f"http://127.0.0.1:{self.port}"
+++        self.start_timeout = getattr(args, "server_start_timeout", 1800)
+++        self.stop_timeout = stop_timeout
+++        explicit_log = getattr(args, "server_log", None)
+++        output = Path(args.output).expanduser().resolve()
+++        self.log_path = Path(explicit_log).expanduser().resolve() if explicit_log else output.with_name(
+++            f"{output.stem}.vllm.{time.strftime('%Y%m%d_%H%M%S')}.{time.time_ns()}.log"
++         )
++-        for replica_rank in range(num_replicas)
++-    ]
++-    await asyncio.gather(*[server.init_standalone() for server in rollout_servers])
++-
++-    server_handles = [server._server_handle for server in rollout_servers]
++-    server_addresses = [server._server_address for server in rollout_servers]
++-    assert len(server_handles) == num_replicas
++-    assert len(server_addresses) == num_replicas
++-
++-    return server_handles, server_addresses
++-
++-
++-async def submit_request(server_address, **chat_complete_request):
+++        self.process = None
+++        self.log_file = None
+++        self.previous_handlers = {}
+++
+++    def _validate(self):
+++        if os.name != "posix":
+++            raise RuntimeError("Local vLLM startup requires Linux/POSIX process groups; use --server-url otherwise")
+++        sizes = {
+++            "npu-count": getattr(self.args, "npu_count", 16),
+++            "tensor-parallel-size": getattr(self.args, "tensor_parallel_size", 2),
+++            "data-parallel-size": getattr(self.args, "data_parallel_size", 8),
+++            "pipeline-parallel-size": getattr(self.args, "pipeline_parallel_size", 1),
+++            "max-model-len": getattr(self.args, "max_model_len", 1024),
+++            "max-num-batched-tokens": getattr(self.args, "max_num_batched_tokens", 1024),
+++            "max-num-seqs": getattr(self.args, "max_num_seqs", 48),
+++        }
+++        if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in sizes.values()):
+++            raise ValueError("NPU counts, parallel sizes and server sequence/token limits must be positive integers")
+++        tp, dp, pp = (sizes[key] for key in (
+++            "tensor-parallel-size", "data-parallel-size", "pipeline-parallel-size"
+++        ))
+++        if pp != 1 or sizes["npu-count"] != tp * dp * pp:
+++            raise ValueError("Require pipeline-parallel-size=1 and npu-count=TP*DP*PP")
+++        visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
+++        if visible is not None:
+++            devices = [value.strip() for value in visible.split(",")]
+++            if (not all(value.isdecimal() for value in devices)
+++                    or len(set(map(int, devices))) != len(devices)
+++                    or len(devices) != sizes["npu-count"]):
+++                raise ValueError("ASCEND_RT_VISIBLE_DEVICES must list npu-count distinct nonnegative device IDs")
+++        if isinstance(self.port, bool) or not isinstance(self.port, int) or not 1 <= self.port <= 65535:
+++            raise ValueError("server-port must be in [1, 65535]")
+++        memory = getattr(self.args, "gpu_memory_utilization", 0.8)
+++        if not 0 < memory <= 1 or not 0 < self.start_timeout < float("inf"):
+++            raise ValueError("gpu-memory-utilization must be in (0, 1] and server-start-timeout must be finite and positive")
+++        # Reject a foreign listener before inspecting or launching vLLM. The
+++        # port is never used as a process-ownership identifier during cleanup.
+++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+++            # A previous owned HTTP service may leave connections in TIME_WAIT;
+++            # an active listener still prevents this bind on Linux.
+++            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+++            try:
+++                probe.bind(("127.0.0.1", self.port))
+++            except OSError as exc:
+++                raise RuntimeError(f"Cannot bind {self.url}; refusing to attach to an existing service") from exc
+++
+++    def _command(self):
+++        executable = shutil.which("vllm")
+++        if executable is None:
+++            raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
+++        try:
+++            version = importlib.metadata.version("vllm")
+++        except importlib.metadata.PackageNotFoundError as exc:
+++            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
+++        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+++        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
+++            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
+++        # This check establishes interface availability, not correct token/row
+++        # restoration in a particular vllm-ascend version or parallel layout.
+++        result = subprocess.run(
+++            [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
+++            stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
+++        )
+++        flags = ["--enable-prefix-caching"]
+++        if self.args.capture_routed_experts:
+++            flags.append("--enable-return-routed-experts")
+++        missing = [flag for flag in flags if flag not in result.stdout]
+++        if missing:
+++            raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
+++        print(f"vllm={version}", flush=True)
+++        command = [
+++            executable, "serve", self.model_path,
+++            "--host", "127.0.0.1", "--port", str(self.port),
+++            "--served-model-name", self.args.served_model_name,
+++            "--tensor-parallel-size", str(getattr(self.args, "tensor_parallel_size", 2)),
+++            "--data-parallel-size", str(getattr(self.args, "data_parallel_size", 8)),
+++            "--pipeline-parallel-size", str(getattr(self.args, "pipeline_parallel_size", 1)),
+++            "--enable-expert-parallel", "--dtype", "bfloat16",
+++            "--load-format", "safetensors", "--trust-remote-code",
+++            "--enforce-eager", "--enable-prefix-caching",
+++            "--max-model-len", str(getattr(self.args, "max_model_len", 1024)),
+++            "--max-num-batched-tokens", str(getattr(self.args, "max_num_batched_tokens", 1024)),
+++            "--max-num-seqs", str(getattr(self.args, "max_num_seqs", 48)),
+++            "--gpu-memory-utilization", str(getattr(self.args, "gpu_memory_utilization", 0.8)),
+++            "--seed", str(self.args.seed),
+++        ]
+++        if self.args.capture_routed_experts:
+++            command.append("--enable-return-routed-experts")
+++        return command
+++
+++    @staticmethod
+++    def _handle_signal(signum, _frame):
+++        # Raising unwinds both generation and startup into the owned cleanup.
+++        raise SystemExit(128 + signum)
+++
+++    def _wait_ready(self):
+++        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+++        deadline = time.monotonic() + self.start_timeout
+++        while True:
+++            code = self.process.poll()
+++            if code is not None:
+++                raise RuntimeError(f"vLLM exited before readiness (exit={code}); inspect {self.log_path}")
+++            remaining = deadline - time.monotonic()
+++            if remaining <= 0:
+++                raise TimeoutError(f"vLLM readiness timeout; inspect {self.log_path}")
+++            try:
+++                with opener.open(f"{self.url}/health", timeout=min(2.0, remaining)) as response:
+++                    healthy = response.status == 200
+++            except (urllib.error.URLError, OSError):
+++                healthy = False
+++            if healthy:
+++                if self.process.poll() is not None:
+++                    raise RuntimeError(f"vLLM exited during readiness; inspect {self.log_path}")
+++                print(f"vLLM ready at {self.url} (owned process group {self.process.pid})", flush=True)
+++                return
+++            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+++
+++    def _group_alive(self):
+++        if self.process is None:
+++            return False
+++        self.process.poll()  # Reap an exited leader before checking its group.
+++        try:
+++            os.killpg(self.process.pid, 0)
+++        except ProcessLookupError:
+++            return False
+++        return True
+++
+++    def stop(self):
+++        if self.process is None:
+++            return
+++        try:
+++            if self._group_alive():
+++                try:
+++                    os.killpg(self.process.pid, signal.SIGTERM)
+++                except ProcessLookupError:
+++                    pass
+++                deadline = time.monotonic() + self.stop_timeout
+++                while self._group_alive() and time.monotonic() < deadline:
+++                    time.sleep(0.1)
+++                if self._group_alive():
+++                    try:
+++                        os.killpg(self.process.pid, signal.SIGKILL)
+++                    except ProcessLookupError:
+++                        pass
+++            self.process.wait()
+++        finally:
+++            self.process = None
+++
+++    def _cleanup(self):
+++        # A second Ctrl-C/TERM must not interrupt process-group cleanup.
+++        for signum in self.previous_handlers:
+++            signal.signal(signum, signal.SIG_IGN)
+++        try:
+++            self.stop()
+++        finally:
+++            if self.log_file is not None:
+++                self.log_file.close()
+++                self.log_file = None
+++            for signum, handler in self.previous_handlers.items():
+++                signal.signal(signum, handler)
+++            self.previous_handlers.clear()
+++
+++    def __enter__(self):
+++        self._validate()
+++        command = self._command()
+++        try:
+++            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+++            self.log_file = self.log_path.open("ab")
+++            for signum in (signal.SIGINT, signal.SIGTERM):
+++                self.previous_handlers[signum] = signal.getsignal(signum)
+++                signal.signal(signum, self._handle_signal)
+++            print(f"Starting: {shlex.join(command)}\nServer log: {self.log_path}", flush=True)
+++            self.process = subprocess.Popen(
+++                command, stdout=self.log_file, stderr=subprocess.STDOUT, start_new_session=True,
+++            )
+++            self._wait_ready()
+++            return self.url
+++        except BaseException:
+++            self._cleanup()
+++            raise
+++
+++    def __exit__(self, *_):
+++        self._cleanup()
+++
+++
+++@contextmanager
+++def generation_server(args, model_path):
+++    """External services remain independently owned, including on failures."""
+++    server_url = getattr(args, "server_url", None)
+++    if server_url:
+++        if not server_url.startswith(("http://", "https://")):
+++            raise ValueError("server-url must begin with http:// or https://")
+++        yield server_url
+++    else:
+++        with LocalVllmService(args, model_path) as server_url:
+++            yield server_url
+ +
+ +
+ +def to_jsonable(value):
+@@ -412,20 +653,7 @@
+ +        raise ValueError(
+ +            "Missing base64 choices[0].routed_experts; start a compatible vLLM HTTP server "
+ +            "with --enable-return-routed-experts (the CLI flag alone on older releases is insufficient)"
+-         )
+--        for replica_rank in range(num_replicas)
+--    ]
+--    await asyncio.gather(*[server.init_standalone() for server in rollout_servers])
+--
+--    server_handles = [server._server_handle for server in rollout_servers]
+--    server_addresses = [server._server_address for server in rollout_servers]
+--    assert len(server_handles) == num_replicas
+--    assert len(server_addresses) == num_replicas
+--
+--    return server_handles, server_addresses
+--
+--
+--async def submit_request(server_address, **chat_complete_request):
+++        )
+      try:
+ -        extra_headers = chat_complete_request.pop("extra_headers", {})
+ -        timeout = aiohttp.ClientTimeout(total=None)
+@@ -821,14 +1049,17 @@
+ +            print(f"Nothing to generate. Results: {output_path}", flush=True)
+ +            return
+ +
+-+        asyncio.run(generate_sequential(
+-+            [args.server_url], model_path, sampling_params, pending, checkpoint,
+-+            args.prompt_key, dataset_sha256=dataset_sha256,
+-+            served_model_name=args.served_model_name,
+-+            capture_routed_experts=args.capture_routed_experts,
+-+            routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+-+            experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+-+        ))
+++        # No service is launched until dataset/checkpoint validation succeeds
+++        # and there is pending work. External mode never owns a service.
+++        with generation_server(args, model_path) as server_url:
+++            asyncio.run(generate_sequential(
+++                [server_url], model_path, sampling_params, pending, checkpoint,
+++                args.prompt_key, dataset_sha256=dataset_sha256,
+++                served_model_name=args.served_model_name,
+++                capture_routed_experts=args.capture_routed_experts,
+++                routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+++                experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+++            ))
+ +    print(f"Generation complete. Results: {output_path}", flush=True)
+ +
+ +
+@@ -843,12 +1074,23 @@
+ +    return str(directory)
+ +
+ +
+-+def cli():
+++def build_parser():
+ +    parser = argparse.ArgumentParser(description=__doc__)
+ +    parser.add_argument("--dataset", action="append", required=True, help="Full input Parquet; repeat to concatenate")
+ +    parser.add_argument("--model", required=True, help="Local model path recorded for resume validation")
+-+    parser.add_argument("--server-url", default="http://127.0.0.1:8000")
+++    parser.add_argument("--server-url", help="Use an existing HTTP service instead of starting an owned local service")
+ +    parser.add_argument("--served-model-name", default="pruning-model")
+++    parser.add_argument("--npu-count", type=int, default=16)
+++    parser.add_argument("--tensor-parallel-size", type=int, default=2)
+++    parser.add_argument("--data-parallel-size", type=int, default=8)
+++    parser.add_argument("--pipeline-parallel-size", type=int, default=1)
+++    parser.add_argument("--server-port", type=int, default=8000)
+++    parser.add_argument("--server-log", help="vLLM log; default: timestamped file beside --output (explicit path appends)")
+++    parser.add_argument("--server-start-timeout", type=float, default=1800)
+++    parser.add_argument("--max-model-len", type=int, default=1024)
+++    parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
+++    parser.add_argument("--max-num-seqs", type=int, default=48)
+++    parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+ +    parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+ +    parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+ +    parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -863,8 +1105,13 @@
+ +    parser.add_argument("--experts", type=int, default=256)
+ +    parser.add_argument("--experts-per-token", type=int, default=6)
+ +    parser.add_argument("--hash-layers", type=int, default=3)
+++    return parser
+++
+++
+++def cli():
+++    parser = build_parser()
+ +    args = parser.parse_args()
+-+    if not args.server_url.startswith(("http://", "https://")):
+++    if args.server_url and not args.server_url.startswith(("http://", "https://")):
+ +        parser.error("--server-url must begin with http:// or https://")
+ +    if args.capture_routed_experts and not args.routes_dir:
+ +        parser.error("--routes-dir is required with --capture-routed-experts")
+--- a/patches/main_generation_server_v0.10.0.patch
++++ b/patches/main_generation_server_v0.10.0.patch
+@@ -1,6 +1,6 @@
+ --- a/verl/trainer/main_generation_server.py
+ +++ b/verl/trainer/main_generation_server.py
+-@@ -11,183 +11,710 @@
++@@ -11,183 +11,957 @@
+  # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  # See the License for the specific language governing permissions and
+  # limitations under the License.
+@@ -11,7 +11,8 @@
+ +dataset row position as id, the full dataset SHA256, original metadata, and
+ +exactly one response. With --capture-routed-experts, each committed result
+ +references an immutable raw HTTP response containing the native base64 NPY
+-+expert IDs. Start vLLM separately with --enable-return-routed-experts.
+++expert IDs. By default this entry point starts and stops its own vLLM HTTP
+++service. Pass --server-url only to use an independently managed service.
+  """
+ -Generate responses given a dataset of prompts
+ -"""
+@@ -23,6 +24,7 @@
+ +import base64
+ +import gzip
+ +import hashlib
+++import importlib.metadata
+ +import importlib.util
+ +import io
+ +import json
+@@ -61,13 +63,252 @@
+ -            config=rollout_config,
+ -            model_config=model_config,
+ -            gpus_per_node=config.trainer.n_gpus_per_node,
+++import re
+++import shlex
+++import shutil
+++import signal
+++import socket
+++import subprocess
+ +import time
+++import urllib.error
+++import urllib.request
+ +import warnings
+ +from collections.abc import Mapping
+++from contextlib import contextmanager
+ +from pathlib import Path
+ +
+ +UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ +ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
+++
+++
+++class LocalVllmService:
+++    """Own one local vLLM process group, including startup and failure cleanup.
+++
+++    This Linux/Ascend lifecycle never attaches to an occupied port and never
+++    sends signals to processes outside the session created by this object.
+++    """
+++
+++    def __init__(self, args, model_path, *, stop_timeout=30.0):
+++        self.args = args
+++        self.model_path = str(model_path)
+++        self.port = getattr(args, "server_port", 8000)
+++        self.url = f"http://127.0.0.1:{self.port}"
+++        self.start_timeout = getattr(args, "server_start_timeout", 1800)
+++        self.stop_timeout = stop_timeout
+++        explicit_log = getattr(args, "server_log", None)
+++        output = Path(args.output).expanduser().resolve()
+++        self.log_path = Path(explicit_log).expanduser().resolve() if explicit_log else output.with_name(
+++            f"{output.stem}.vllm.{time.strftime('%Y%m%d_%H%M%S')}.{time.time_ns()}.log"
++         )
++-        for replica_rank in range(num_replicas)
++-    ]
++-    await asyncio.gather(*[server.init_standalone() for server in rollout_servers])
++-
++-    server_handles = [server._server_handle for server in rollout_servers]
++-    server_addresses = [server._server_address for server in rollout_servers]
++-    assert len(server_handles) == num_replicas
++-    assert len(server_addresses) == num_replicas
++-
++-    return server_handles, server_addresses
++-
++-
++-async def submit_request(server_address, **chat_complete_request):
+++        self.process = None
+++        self.log_file = None
+++        self.previous_handlers = {}
+++
+++    def _validate(self):
+++        if os.name != "posix":
+++            raise RuntimeError("Local vLLM startup requires Linux/POSIX process groups; use --server-url otherwise")
+++        sizes = {
+++            "npu-count": getattr(self.args, "npu_count", 16),
+++            "tensor-parallel-size": getattr(self.args, "tensor_parallel_size", 2),
+++            "data-parallel-size": getattr(self.args, "data_parallel_size", 8),
+++            "pipeline-parallel-size": getattr(self.args, "pipeline_parallel_size", 1),
+++            "max-model-len": getattr(self.args, "max_model_len", 1024),
+++            "max-num-batched-tokens": getattr(self.args, "max_num_batched_tokens", 1024),
+++            "max-num-seqs": getattr(self.args, "max_num_seqs", 48),
+++        }
+++        if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in sizes.values()):
+++            raise ValueError("NPU counts, parallel sizes and server sequence/token limits must be positive integers")
+++        tp, dp, pp = (sizes[key] for key in (
+++            "tensor-parallel-size", "data-parallel-size", "pipeline-parallel-size"
+++        ))
+++        if pp != 1 or sizes["npu-count"] != tp * dp * pp:
+++            raise ValueError("Require pipeline-parallel-size=1 and npu-count=TP*DP*PP")
+++        visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
+++        if visible is not None:
+++            devices = [value.strip() for value in visible.split(",")]
+++            if (not all(value.isdecimal() for value in devices)
+++                    or len(set(map(int, devices))) != len(devices)
+++                    or len(devices) != sizes["npu-count"]):
+++                raise ValueError("ASCEND_RT_VISIBLE_DEVICES must list npu-count distinct nonnegative device IDs")
+++        if isinstance(self.port, bool) or not isinstance(self.port, int) or not 1 <= self.port <= 65535:
+++            raise ValueError("server-port must be in [1, 65535]")
+++        memory = getattr(self.args, "gpu_memory_utilization", 0.8)
+++        if not 0 < memory <= 1 or not 0 < self.start_timeout < float("inf"):
+++            raise ValueError("gpu-memory-utilization must be in (0, 1] and server-start-timeout must be finite and positive")
+++        # Reject a foreign listener before inspecting or launching vLLM. The
+++        # port is never used as a process-ownership identifier during cleanup.
+++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+++            # A previous owned HTTP service may leave connections in TIME_WAIT;
+++            # an active listener still prevents this bind on Linux.
+++            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+++            try:
+++                probe.bind(("127.0.0.1", self.port))
+++            except OSError as exc:
+++                raise RuntimeError(f"Cannot bind {self.url}; refusing to attach to an existing service") from exc
+++
+++    def _command(self):
+++        executable = shutil.which("vllm")
+++        if executable is None:
+++            raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
+++        try:
+++            version = importlib.metadata.version("vllm")
+++        except importlib.metadata.PackageNotFoundError as exc:
+++            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
+++        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
+++        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
+++            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
+++        # This check establishes interface availability, not correct token/row
+++        # restoration in a particular vllm-ascend version or parallel layout.
+++        result = subprocess.run(
+++            [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
+++            stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
+++        )
+++        flags = ["--enable-prefix-caching"]
+++        if self.args.capture_routed_experts:
+++            flags.append("--enable-return-routed-experts")
+++        missing = [flag for flag in flags if flag not in result.stdout]
+++        if missing:
+++            raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
+++        print(f"vllm={version}", flush=True)
+++        command = [
+++            executable, "serve", self.model_path,
+++            "--host", "127.0.0.1", "--port", str(self.port),
+++            "--served-model-name", self.args.served_model_name,
+++            "--tensor-parallel-size", str(getattr(self.args, "tensor_parallel_size", 2)),
+++            "--data-parallel-size", str(getattr(self.args, "data_parallel_size", 8)),
+++            "--pipeline-parallel-size", str(getattr(self.args, "pipeline_parallel_size", 1)),
+++            "--enable-expert-parallel", "--dtype", "bfloat16",
+++            "--load-format", "safetensors", "--trust-remote-code",
+++            "--enforce-eager", "--enable-prefix-caching",
+++            "--max-model-len", str(getattr(self.args, "max_model_len", 1024)),
+++            "--max-num-batched-tokens", str(getattr(self.args, "max_num_batched_tokens", 1024)),
+++            "--max-num-seqs", str(getattr(self.args, "max_num_seqs", 48)),
+++            "--gpu-memory-utilization", str(getattr(self.args, "gpu_memory_utilization", 0.8)),
+++            "--seed", str(self.args.seed),
+++        ]
+++        if self.args.capture_routed_experts:
+++            command.append("--enable-return-routed-experts")
+++        return command
+++
+++    @staticmethod
+++    def _handle_signal(signum, _frame):
+++        # Raising unwinds both generation and startup into the owned cleanup.
+++        raise SystemExit(128 + signum)
+++
+++    def _wait_ready(self):
+++        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+++        deadline = time.monotonic() + self.start_timeout
+++        while True:
+++            code = self.process.poll()
+++            if code is not None:
+++                raise RuntimeError(f"vLLM exited before readiness (exit={code}); inspect {self.log_path}")
+++            remaining = deadline - time.monotonic()
+++            if remaining <= 0:
+++                raise TimeoutError(f"vLLM readiness timeout; inspect {self.log_path}")
+++            try:
+++                with opener.open(f"{self.url}/health", timeout=min(2.0, remaining)) as response:
+++                    healthy = response.status == 200
+++            except (urllib.error.URLError, OSError):
+++                healthy = False
+++            if healthy:
+++                if self.process.poll() is not None:
+++                    raise RuntimeError(f"vLLM exited during readiness; inspect {self.log_path}")
+++                print(f"vLLM ready at {self.url} (owned process group {self.process.pid})", flush=True)
+++                return
+++            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+++
+++    def _group_alive(self):
+++        if self.process is None:
+++            return False
+++        self.process.poll()  # Reap an exited leader before checking its group.
+++        try:
+++            os.killpg(self.process.pid, 0)
+++        except ProcessLookupError:
+++            return False
+++        return True
+++
+++    def stop(self):
+++        if self.process is None:
+++            return
+++        try:
+++            if self._group_alive():
+++                try:
+++                    os.killpg(self.process.pid, signal.SIGTERM)
+++                except ProcessLookupError:
+++                    pass
+++                deadline = time.monotonic() + self.stop_timeout
+++                while self._group_alive() and time.monotonic() < deadline:
+++                    time.sleep(0.1)
+++                if self._group_alive():
+++                    try:
+++                        os.killpg(self.process.pid, signal.SIGKILL)
+++                    except ProcessLookupError:
+++                        pass
+++            self.process.wait()
+++        finally:
+++            self.process = None
+++
+++    def _cleanup(self):
+++        # A second Ctrl-C/TERM must not interrupt process-group cleanup.
+++        for signum in self.previous_handlers:
+++            signal.signal(signum, signal.SIG_IGN)
+++        try:
+++            self.stop()
+++        finally:
+++            if self.log_file is not None:
+++                self.log_file.close()
+++                self.log_file = None
+++            for signum, handler in self.previous_handlers.items():
+++                signal.signal(signum, handler)
+++            self.previous_handlers.clear()
+++
+++    def __enter__(self):
+++        self._validate()
+++        command = self._command()
+++        try:
+++            self.log_path.parent.mkdir(parents=True, exist_ok=True)
+++            self.log_file = self.log_path.open("ab")
+++            for signum in (signal.SIGINT, signal.SIGTERM):
+++                self.previous_handlers[signum] = signal.getsignal(signum)
+++                signal.signal(signum, self._handle_signal)
+++            print(f"Starting: {shlex.join(command)}\nServer log: {self.log_path}", flush=True)
+++            self.process = subprocess.Popen(
+++                command, stdout=self.log_file, stderr=subprocess.STDOUT, start_new_session=True,
+++            )
+++            self._wait_ready()
+++            return self.url
+++        except BaseException:
+++            self._cleanup()
+++            raise
+++
+++    def __exit__(self, *_):
+++        self._cleanup()
+++
+++
+++@contextmanager
+++def generation_server(args, model_path):
+++    """External services remain independently owned, including on failures."""
+++    server_url = getattr(args, "server_url", None)
+++    if server_url:
+++        if not server_url.startswith(("http://", "https://")):
+++            raise ValueError("server-url must begin with http:// or https://")
+++        yield server_url
+++    else:
+++        with LocalVllmService(args, model_path) as server_url:
+++            yield server_url
+ +
+ +
+ +def to_jsonable(value):
+@@ -412,20 +653,7 @@
+ +        raise ValueError(
+ +            "Missing base64 choices[0].routed_experts; start a compatible vLLM HTTP server "
+ +            "with --enable-return-routed-experts (the CLI flag alone on older releases is insufficient)"
+-         )
+--        for replica_rank in range(num_replicas)
+--    ]
+--    await asyncio.gather(*[server.init_standalone() for server in rollout_servers])
+--
+--    server_handles = [server._server_handle for server in rollout_servers]
+--    server_addresses = [server._server_address for server in rollout_servers]
+--    assert len(server_handles) == num_replicas
+--    assert len(server_addresses) == num_replicas
+--
+--    return server_handles, server_addresses
+--
+--
+--async def submit_request(server_address, **chat_complete_request):
+++        )
+      try:
+ -        extra_headers = chat_complete_request.pop("extra_headers", {})
+ -        timeout = aiohttp.ClientTimeout(total=None)
+@@ -821,14 +1049,17 @@
+ +            print(f"Nothing to generate. Results: {output_path}", flush=True)
+ +            return
+ +
+-+        asyncio.run(generate_sequential(
+-+            [args.server_url], model_path, sampling_params, pending, checkpoint,
+-+            args.prompt_key, dataset_sha256=dataset_sha256,
+-+            served_model_name=args.served_model_name,
+-+            capture_routed_experts=args.capture_routed_experts,
+-+            routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+-+            experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+-+        ))
+++        # No service is launched until dataset/checkpoint validation succeeds
+++        # and there is pending work. External mode never owns a service.
+++        with generation_server(args, model_path) as server_url:
+++            asyncio.run(generate_sequential(
+++                [server_url], model_path, sampling_params, pending, checkpoint,
+++                args.prompt_key, dataset_sha256=dataset_sha256,
+++                served_model_name=args.served_model_name,
+++                capture_routed_experts=args.capture_routed_experts,
+++                routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+++                experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+++            ))
+ +    print(f"Generation complete. Results: {output_path}", flush=True)
+ +
+ +
+@@ -843,12 +1074,23 @@
+ +    return str(directory)
+ +
+ +
+-+def cli():
+++def build_parser():
+ +    parser = argparse.ArgumentParser(description=__doc__)
+ +    parser.add_argument("--dataset", action="append", required=True, help="Full input Parquet; repeat to concatenate")
+ +    parser.add_argument("--model", required=True, help="Local model path recorded for resume validation")
+-+    parser.add_argument("--server-url", default="http://127.0.0.1:8000")
+++    parser.add_argument("--server-url", help="Use an existing HTTP service instead of starting an owned local service")
+ +    parser.add_argument("--served-model-name", default="pruning-model")
+++    parser.add_argument("--npu-count", type=int, default=16)
+++    parser.add_argument("--tensor-parallel-size", type=int, default=2)
+++    parser.add_argument("--data-parallel-size", type=int, default=8)
+++    parser.add_argument("--pipeline-parallel-size", type=int, default=1)
+++    parser.add_argument("--server-port", type=int, default=8000)
+++    parser.add_argument("--server-log", help="vLLM log; default: timestamped file beside --output (explicit path appends)")
+++    parser.add_argument("--server-start-timeout", type=float, default=1800)
+++    parser.add_argument("--max-model-len", type=int, default=1024)
+++    parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
+++    parser.add_argument("--max-num-seqs", type=int, default=48)
+++    parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+ +    parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+ +    parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+ +    parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -863,8 +1105,13 @@
+ +    parser.add_argument("--experts", type=int, default=256)
+ +    parser.add_argument("--experts-per-token", type=int, default=6)
+ +    parser.add_argument("--hash-layers", type=int, default=3)
+++    return parser
+++
+++
+++def cli():
+++    parser = build_parser()
+ +    args = parser.parse_args()
+-+    if not args.server_url.startswith(("http://", "https://")):
+++    if args.server_url and not args.server_url.startswith(("http://", "https://")):
+ +        parser.error("--server-url must begin with http:// or https://")
+ +    if args.capture_routed_experts and not args.routes_dir:
+ +        parser.error("--routes-dir is required with --capture-routed-experts")
+--- a/script/02_collect_experts.sh
++++ b/script/02_collect_experts.sh
+@@ -1,7 +1,6 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+ source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+-source "$PROJECT_ROOT/script/_vllm_service.sh"
+ 
+ # Native HTTP routes replace the old patched forward-pass text logger.
+ unset TOPK_SAVE_PATH
+@@ -34,14 +33,23 @@
+ test -f "$SOURCE_MODEL/config.json"
+ mkdir -p "$RUN_DIR"
+ stamp="$(date -u +%Y%m%dT%H%M%S_%N)"
+-start_vllm_service "$SOURCE_MODEL" true "$RUN_DIR/vllm_collect_${stamp}.log"
+ 
+-# The server command in _vllm_service.sh includes --enable-return-routed-experts.
++# Python owns the server and enables native routed experts for this collection.
+ generation_args=(
+   --dataset "$DATA_DIR/train.parquet"
+   --model "$SOURCE_MODEL"
+-  --server-url "$SERVER_URL"
+   --served-model-name "$SERVED_MODEL_NAME"
++  --npu-count "$NPU_COUNT"
++  --tensor-parallel-size "$TP_SIZE"
++  --data-parallel-size "$DP_SIZE"
++  --pipeline-parallel-size "$PP_SIZE"
++  --server-port "$VLLM_PORT"
++  --server-log "$RUN_DIR/vllm_collect_${stamp}.log"
++  --server-start-timeout "$SERVER_START_TIMEOUT"
++  --max-model-len "$MAX_MODEL_LEN"
++  --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
++  --max-num-seqs "$MAX_NUM_SEQS"
++  --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION"
+   --output "$COLLECTION_RESULTS"
+   --selection "$COLLECTION_SELECTION"
+   --capture-routed-experts
+@@ -57,7 +65,6 @@
+ fi
+ python3 "$UTIL_DIR/main_generation_server.py" "${generation_args[@]}" \
+   2>&1 | tee "$RUN_DIR/generation_${stamp}.log"
+-stop_vllm_service
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+   --dataset "$DATA_DIR/train.parquet" --results "$COLLECTION_RESULTS" \
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -1,7 +1,6 @@
+ #!/usr/bin/env bash
+ set -euo pipefail
+ source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"
+-source "$PROJECT_ROOT/script/_vllm_service.sh"
+ unset TOPK_SAVE_PATH
+ 
+ # Match the target produced by stage 03.
+@@ -35,20 +34,28 @@
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+   --model "$OUTPUT_MODEL" --top-k "$TOP_N"
+ stamp="$(date -u +%Y%m%dT%H%M%S_%N)"
+-start_vllm_service "$OUTPUT_MODEL" false "$RUN_DIR/vllm_smoke_${stamp}.log"
+ 
+ # Select against the complete test file; preserve its IDs and full-file SHA256.
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/test.parquet" \
+   --model "$OUTPUT_MODEL" \
+-  --server-url "$SERVER_URL" \
+   --served-model-name "$SERVED_MODEL_NAME" \
++  --npu-count "$NPU_COUNT" \
++  --tensor-parallel-size "$TP_SIZE" \
++  --data-parallel-size "$DP_SIZE" \
++  --pipeline-parallel-size "$PP_SIZE" \
++  --server-port "$VLLM_PORT" \
++  --server-log "$RUN_DIR/vllm_smoke_${stamp}.log" \
++  --server-start-timeout "$SERVER_START_TIMEOUT" \
++  --max-model-len "$MAX_MODEL_LEN" \
++  --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
++  --max-num-seqs "$MAX_NUM_SEQS" \
++  --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" \
+   --output "$SMOKE_RESULTS" \
+   --selection "$SMOKE_SELECTION" \
+   --temperature "$TEMPERATURE" --top-p "$TOP_P" \
+   --max-tokens "$RESPONSE_LENGTH" --seed "$SEED" \
+   2>&1 | tee "$RUN_DIR/smoke_${stamp}.log"
+-stop_vllm_service
+ 
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \
+   --dataset "$DATA_DIR/test.parquet" --results "$SMOKE_RESULTS" \
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -1,6 +1,6 @@
+ # 模型裁剪脚本逐行说明
+ 
+-本文解释 00—04 和共用服务函数 _vllm_service.sh 中每条非空行。表格行号与当前文件物理行号一致；空行只分隔代码。脚本必须在具有兼容 vLLM / vLLM-Ascend 的 Ascend 容器内执行。共享配置与数据预处理保持原有行为；02—04 改为原生 HTTP 路由采集与裁剪。
++本文解释 00—04 脚本中每条非空行。表格行号与当前文件物理行号一致；空行只分隔代码。脚本必须在具有兼容 vLLM / vLLM-Ascend 的 Ascend 容器内执行。共享配置与数据预处理保持原有行为；02—04 改为原生 HTTP 路由采集与裁剪。
+ 
+ 执行顺序：01 准备 GSM8K → 02 启动原模型服务、逐题保存回答及原生路由 → 03 统计已提交样例并裁剪 → 04 启动裁剪模型并测试。默认是单机 16 个逻辑 NPU、TP2/DP8/EP16/PP1；EP 由 vLLM 在 TP×DP 设备上组成，不再传入旧 verl 的 EP_SIZE。客户端逐题提交请求，并不同时发送 8 题。
+ 
+@@ -13,9 +13,9 @@
+ | 03 | frequencies_时间戳/expert_frequencies.json、frequency_manifest.json、裁剪模型及 pruning_manifest.json |
+ | 04 | 默认完整 test 中前 8 题的 smoke_responses.jsonl、smoke_eval.* |
+ 
+-02 实际执行 vllm serve 时加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02/04 均取消继承的 TOPK_SAVE_PATH，03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
+-
+-02 默认 VLLM_PORT=8000，04 默认 8001；服务只监听 127.0.0.1。共用函数要求端口空闲，通过 setsid 创建本次服务专属进程组；退出只清理本次进程组，不停止已有任务。SERVER_START_TIMEOUT 默认 1800 秒。
++02/04 调用 main_generation_server.py，由 Python 在校验数据集和 checkpoint 后启动并管理 vLLM 服务；没有待生成样例时不启动服务。02 传入 --capture-routed-experts，使 Python 启动命令加入 --enable-return-routed-experts；原生路由由 choices[0].routed_experts 返回。02/04 均取消继承的 TOPK_SAVE_PATH，03 不读取 rank 文本日志或历史 warmup 目录。路由文件先落盘，JSONL 后提交；统计仅使用选中且已提交的样例引用，每个原始样例 ID 计一次。
++
++02 默认 VLLM_PORT=8000，04 默认 8001；服务只监听 127.0.0.1。Python 要求端口空闲，为本次服务创建专属进程组；正常完成、异常退出和 INT/TERM 均清理本次进程组。SERVER_START_TIMEOUT 默认 1800 秒。显式传入 --server-url 才连接外部服务，Python 不管理该外部服务；02/04 的默认流程不传该参数。
+ 
+ 环境预检要求 vLLM 至少 0.22.0 且 help 中存在原生路由开关。这只是 base64 NPY HTTP 格式的最低条件，不证明 Ascend、DeepSeek-V4 和并行布局适配已验证。首题缺少路由、shape 不符或专家 ID 越界会失败，不会提交该题。当前方法保持 prefix caching 开启；不要沿用旧方法关闭它的设置。PP 限定为 1，PCP/DCP 使用默认 1；不能在容器外另行打开本方法未支持的上下文并行。模型的 43 层、256 专家、每 token 6 专家、前三层 hash 是本例的校验契约，换模型时须同步修改结构参数和重建适配。
+ 
+@@ -24,6 +24,7 @@
+ 断点续跑须保留原始 Parquet 字节和 SHA256；不要重跑 01。只有回答而无原生路由文件的旧 checkpoint 无法作为本方法已完成的采集样例跳过。
+ 
+ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常触发退出，并保留管道失败；变量:-默认值 保留外层非空覆盖值，变量:?提示 要求必填；双引号保留路径空格；数组通过整组双引号展开逐项传参；行尾反斜杠续行；2>&1 加 tee 同时显示并保存输出。生成入口使用 argparse 的 --选项 值；main_eval.py 继续使用原有 Hydra key=value / +key=value 语法。
++
+ ## 00_config.sh：设置共享路径
+ 
+ 输入是调用者事先导出的 `SOURCE_MODEL` 和 `RUN_DIR`，以及可选的 `DATA_DIR`。输出是当前 Shell 及其后续子进程可使用的项目路径和数据路径。该脚本由 01—04 脚本通过 `source` 加载；单独执行 `bash 00_config.sh` 时，变量只属于它及其子进程，无法写回调用者的 Shell。
+@@ -73,77 +74,83 @@
+ | 30 | <code>sha256sum &quot;$DATA_DIR/train.parquet&quot; &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 计算完整 train/test Parquet 原始文件字节的 SHA256，输出“哈希值 文件路径”。哈希涵盖整份文件，不仅是后续选中的题目；行尾反斜杠连接下一行的管道。 |
+ | 31 | <code>  &#124; tee &quot;$RUN_DIR/data.sha256&quot;</code> | 将校验值同时显示并写入 `$RUN_DIR/data.sha256`。未加 `-a`，会覆盖同名清单文件，但不改写 Parquet。该清单供人工核对，生成入口会自行重算完整输入文件的 SHA256。 |
+ 
+-
+ ## 02_collect_experts.sh
+ 
+-本阶段启动一个由当前脚本拥有的 vLLM HTTP 服务，客户端逐题向 `/v1/chat/completions` 发送 `n=1`、非流式请求，并要求完整路由从 prompt 位置 0 返回。每题路由的形状必须为 `(P+G-1,43,6)`，其中 P/G 分别为服务端报告的输入/输出 token 数；最后一个采样 token 没有下一次前向，因此不占路由行。路由原始响应先保存为 gzip 文件，随后结果记录携带其路径和 SHA256 增量提交。采集完毕后停止自有服务，再检查覆盖范围并统计已保存回答的准确率。
++本阶段由 main_generation_server.py 完成数据集与断点校验、启动原模型 vLLM 服务、等待就绪、逐题采集和退出清理。没有待生成样例时跳过服务启动。采集结束并停止本次服务后，继续离线检查产物和统计准确率。
+ 
+ | 行号 | 原始行 | 说明 |
+ | --- | --- | --- |
+ | 1 | <code>#!/usr/bin/env bash</code> | 直接执行时通过 PATH 寻找 Bash；显式 bash 调用时由该解释器执行。 |
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+-| 3 | <code>source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+-| 4 | <code>source "$PROJECT_ROOT/script/_vllm_service.sh"</code> | 加载服务预检、启动、等待和清理函数；此时尚未启动服务。 |
+-| 6 | <code># Native HTTP routes replace the old patched forward-pass text logger.</code> | 注释：通过 HTTP 原生返回路由，替代原先在前向中打补丁写文本的方式。 |
+-| 7 | <code>unset TOPK_SAVE_PATH</code> | 取消旧文本日志开关，避免已有旧 hook 写盘；本次仅采集原生响应。 |
+-| 8 | <code>export COLLECTION_RESULTS="${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}"</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
+-| 9 | <code>export COLLECTION_SELECTION="${COLLECTION_SELECTION:-null}"</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
+-| 10 | <code>export RESUME_PATH="${RESUME_PATH:-null}"</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
+-| 11 | <code>export ROUTES_DIR="${ROUTES_DIR:-$RUN_DIR/routed_experts}"</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
+-| 13 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
+-| 14 | <code>export NPU_COUNT="${NPU_COUNT:-16}"</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+-| 15 | <code>export TP_SIZE="${TP_SIZE:-2}"</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+-| 16 | <code>export DP_SIZE="${DP_SIZE:-8}"</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
+-| 17 | <code>export PP_SIZE="${PP_SIZE:-1}"</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
+-| 18 | <code>export PROMPT_LENGTH="${PROMPT_LENGTH:-512}"</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
+-| 19 | <code>export RESPONSE_LENGTH="${RESPONSE_LENGTH:-512}"</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+-| 20 | <code>export MAX_MODEL_LEN="${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}"</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+-| 21 | <code>export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}"</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 22 | <code>export MAX_NUM_SEQS="${MAX_NUM_SEQS:-48}"</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 23 | <code>export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 24 | <code>export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 25 | <code>export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 26 | <code>export VLLM_PORT="${VLLM_PORT:-8000}"</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 27 | <code>export SERVER_START_TIMEOUT="${SERVER_START_TIMEOUT:-1800}"</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
+-| 28 | <code>export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-pruning-model}"</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 29 | <code>export TEMPERATURE="${TEMPERATURE:-1.0}"</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 30 | <code>export TOP_P="${TOP_P:-1.0}"</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 31 | <code>export SEED="${SEED:-0}"</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 33 | <code>test -f "$DATA_DIR/train.parquet"</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 34 | <code>test -f "$SOURCE_MODEL/config.json"</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 35 | <code>mkdir -p "$RUN_DIR"</code> | 创建输出目录，已存在时保留内容。 |
+-| 36 | <code>stamp="$(date -u +%Y%m%dT%H%M%S_%N)"</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 37 | <code>start_vllm_service "$SOURCE_MODEL" true "$RUN_DIR/vllm_collect_${stamp}.log"</code> | 预检并启动原模型服务，开启原生路由返回，等待健康就绪。 |
+-| 39 | <code># The server command in _vllm_service.sh includes --enable-return-routed-experts.</code> | 注释：服务端路由开关由共用函数添加，下面的参数数组配置的是客户端。 |
+-| 40 | <code>generation_args=(</code> | 开始构造生成客户端参数数组，保持各个路径/值作为独立参数。 |
+-| 41 | <code>  --dataset "$DATA_DIR/train.parquet"</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 42 | <code>  --model "$SOURCE_MODEL"</code> | 指定源模型路径，记录结果中的模型身份并用于续跑校验；实际权重由前面的服务加载。 |
+-| 43 | <code>  --server-url "$SERVER_URL"</code> | 连接本脚本启动并已就绪的本地 HTTP 服务。 |
+-| 44 | <code>  --served-model-name "$SERVED_MODEL_NAME"</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 45 | <code>  --output "$COLLECTION_RESULTS"</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
+-| 46 | <code>  --selection "$COLLECTION_SELECTION"</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 47 | <code>  --capture-routed-experts</code> | 要求原生路由存在并通过严格校验，否则不提交该题结果。 |
+-| 48 | <code>  --routes-dir "$ROUTES_DIR"</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
+-| 49 | <code>  --temperature "$TEMPERATURE"</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
+-| 50 | <code>  --top-p "$TOP_P"</code> | 传入 top-p 采样阈值。 |
+-| 51 | <code>  --max-tokens "$RESPONSE_LENGTH"</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
+-| 52 | <code>  --seed "$SEED"</code> | 传入请求种子。 |
+-| 53 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
+-| 54 | <code>)</code> | 结束参数数组。 |
+-| 55 | <code>if [[ "$RESUME_PATH" != null &amp;&amp; -n "$RESUME_PATH" ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
+-| 56 | <code>  generation_args+=(--resume-path "$RESUME_PATH")</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
+-| 57 | <code>fi</code> | 结束条件分支。 |
+-| 58 | <code>python3 "$UTIL_DIR/main_generation_server.py" "${generation_args[@]}" \</code> | 运行逐题 HTTP 客户端，n=1、非流式，先保存路由文件再 fsync 提交 JSONL。 |
+-| 59 | <code>  2&gt;&amp;1 &#124; tee "$RUN_DIR/generation_${stamp}.log"</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 60 | <code>stop_vllm_service</code> | 结束本脚本启动的服务及其进程组，释放设备，不停止已有任务。 |
+-| 62 | <code>python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \</code> | 离线检查刚保存的生成结果，不启动推理。 |
+-| 63 | <code>  --dataset "$DATA_DIR/train.parquet" --results "$COLLECTION_RESULTS" \</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
+-| 64 | <code>  --selection "$COLLECTION_SELECTION" --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
+-| 65 | <code>python3 "$UTIL_DIR/main_eval.py" \</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 66 | <code>  data.path="$COLLECTION_RESULTS" \</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 67 | <code>  +data.details_path="$RUN_DIR/train_eval.details.jsonl" \</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 68 | <code>  +data.summary_path="$RUN_DIR/train_eval.summary.json" \</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 69 | <code>  2&gt;&amp;1 &#124; tee "$RUN_DIR/train_eval_${stamp}.log"</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 3 | <code>source &quot;$(dirname -- &quot;${BASH_SOURCE[0]}&quot;)/00_config.sh&quot;</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
++| 5 | <code># Native HTTP routes replace the old patched forward-pass text logger.</code> | 注释：通过 HTTP 原生返回路由，替代原先在前向中打补丁写文本的方式。 |
++| 6 | <code>unset TOPK_SAVE_PATH</code> | 取消旧文本日志开关，避免已有旧 hook 写盘；本次仅采集原生响应。 |
++| 7 | <code>export COLLECTION_RESULTS=&quot;${COLLECTION_RESULTS:-$RUN_DIR/train_responses.jsonl}&quot;</code> | 设置增量结果 JSONL 路径，默认 RUN_DIR/train_responses.jsonl；相同路径重跑按已完成 ID 续跑；非空外层值优先。 |
++| 8 | <code>export COLLECTION_SELECTION=&quot;${COLLECTION_SELECTION:-null}&quot;</code> | 设置完整 train 文件的 Python 索引选择，null 为全量；需在 02/03 使用同一值；非空外层值优先。 |
++| 9 | <code>export RESUME_PATH=&quot;${RESUME_PATH:-null}&quot;</code> | 设置可选导入其他已有结果文件，null 表示不额外导入；非空外层值优先。 |
++| 10 | <code>export ROUTES_DIR=&quot;${ROUTES_DIR:-$RUN_DIR/routed_experts}&quot;</code> | 设置逐题原始 HTTP 路由响应 gzip 目录，默认 RUN_DIR/routed_experts；非空外层值优先。 |
++| 12 | <code># This example uses one 16-device server with TP2 / DP8 / EP16 / PP1.</code> | 注释：本例启动一个使用 16 个设备的服务，内部拓扑为 TP2、DP8、EP16、PP1。 |
++| 13 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
++| 14 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
++| 15 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
++| 16 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
++| 17 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
++| 18 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
++| 19 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
++| 20 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
++| 21 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
++| 22 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 23 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 24 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 25 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8000}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 26 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
++| 27 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 28 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 29 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 30 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 32 | <code>test -f &quot;$DATA_DIR/train.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 33 | <code>test -f &quot;$SOURCE_MODEL/config.json&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 34 | <code>mkdir -p &quot;$RUN_DIR&quot;</code> | 创建输出目录，已存在时保留内容。 |
++| 35 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 37 | <code># Python owns the server and enables native routed experts for this collection.</code> | 注释：服务由 Python 入口启动和清理，本阶段采集时自动开启 vLLM 原生路由返回。 |
++| 38 | <code>generation_args=(</code> | 开始构造生成入口参数数组，分别传入服务启动和逐题生成参数，保持各个路径和值为独立参数。 |
++| 39 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 40 | <code>  --model &quot;$SOURCE_MODEL&quot;</code> | 指定源模型路径，Python 用它启动 vLLM，并记录结果中的模型身份以校验续跑。 |
++| 41 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 42 | <code>  --npu-count &quot;$NPU_COUNT&quot;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 43 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 44 | <code>  --data-parallel-size &quot;$DP_SIZE&quot;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
++| 45 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 46 | <code>  --server-port &quot;$VLLM_PORT&quot;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 47 | <code>  --server-log &quot;$RUN_DIR/vllm_collect_${stamp}.log&quot;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 48 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 49 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 50 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 51 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
++| 52 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 53 | <code>  --output &quot;$COLLECTION_RESULTS&quot;</code> | 指定增量结果 JSONL；文件已存在时先严格校验，再跳过已有的原始样例 ID，不覆盖已完成记录。 |
++| 54 | <code>  --selection &quot;$COLLECTION_SELECTION&quot;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 55 | <code>  --capture-routed-experts</code> | 要求采集原生路由；Python 为托管服务加入 --enable-return-routed-experts，并严格校验每题响应中的路由后才提交结果。 |
++| 56 | <code>  --routes-dir &quot;$ROUTES_DIR&quot;</code> | 指定原始 HTTP 响应 gzip 保存目录。 |
++| 57 | <code>  --temperature &quot;$TEMPERATURE&quot;</code> | 设置采样温度，默认 1.0；续跑时须保持一致。 |
++| 58 | <code>  --top-p &quot;$TOP_P&quot;</code> | 传入 top-p 采样阈值。 |
++| 59 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot;</code> | 限制每题最大输出 token 数，默认 512；不修改输入 Parquet。 |
++| 60 | <code>  --seed &quot;$SEED&quot;</code> | 传入请求种子。 |
++| 61 | <code>  --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3</code> | 指定原生路由校验契约：43 层、原始逻辑专家 ID 范围 0—255、每 token 返回 6 个专家、前三层为 hash 路由；其余层同时检查 top-k 专家不重复。 |
++| 62 | <code>)</code> | 结束参数数组。 |
++| 63 | <code>if [[ &quot;$RESUME_PATH&quot; != null &amp;&amp; -n &quot;$RESUME_PATH&quot; ]]; then</code> | 仅当 RESUME_PATH 非空且不为 null 时进入分支。 |
++| 64 | <code>  generation_args+=(--resume-path &quot;$RESUME_PATH&quot;)</code> | 追加已有结果文件路径；先校验身份和路由，随后导入并跳过已完成 ID。 |
++| 65 | <code>fi</code> | 结束条件分支。 |
++| 66 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &quot;${generation_args[@]}&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待自有服务，然后逐题 n=1 非流式生成，先保存路由再 fsync 提交 JSONL；结束或失败均清理自有服务。 |
++| 67 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/generation_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 69 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查刚保存的生成结果，不启动推理。 |
++| 70 | <code>  --dataset &quot;$DATA_DIR/train.parquet&quot; --results &quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定完整输入 Parquet 及对应 JSONL，用于核对数据集 SHA256、样例 ID 和结果覆盖范围。 |
++| 71 | <code>  --selection &quot;$COLLECTION_SELECTION&quot; --require-routes</code> | 要求选中 ID 全部已有结果；`--require-routes` 进一步验证原生路由文件、哈希、形状和样例关联，缺失时失败。 |
++| 72 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 73 | <code>  data.path=&quot;$COLLECTION_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 74 | <code>  +data.details_path=&quot;$RUN_DIR/train_eval.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 75 | <code>  +data.summary_path=&quot;$RUN_DIR/train_eval.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 76 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/train_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+ 
+ ## 03_prune_model.sh
+ 
+@@ -183,147 +190,69 @@
+ 
+ ## 04_test_pruned.sh
+ 
+-默认对完整 GSM8K test 的前 8 个原始 ID 进行生成和评分，用于验证裁剪模型能够加载并回答。本阶段关闭专家返回，不保存路由响应。结果仍携带完整 test 文件的 SHA256，并支持从同一 JSONL 续跑；8 题准确率不能当作完整 1,319 题成绩。完整评测可将 `SMOKE_SELECTION=null`，并为 `SMOKE_RESULTS`、`TEST_EVAL_PREFIX` 指定独立路径。
++本阶段先检查裁剪模型，再由 main_generation_server.py 校验所选测试数据、按需启动裁剪模型服务并逐题测试。没有 --capture-routed-experts，因此托管服务不开启路由返回；生成完成并清理服务后离线评测。
+ 
+ | 行号 | 原始行 | 说明 |
+ | --- | --- | --- |
+ | 1 | <code>#!/usr/bin/env bash</code> | 直接执行时通过 PATH 寻找 Bash；显式 bash 调用时由该解释器执行。 |
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+-| 3 | <code>source "$(dirname -- "${BASH_SOURCE[0]}")/00_config.sh"</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
+-| 4 | <code>source "$PROJECT_ROOT/script/_vllm_service.sh"</code> | 加载服务预检、启动、等待和清理函数；此时尚未启动服务。 |
+-| 5 | <code>unset TOPK_SAVE_PATH</code> | 取消继承的旧文本日志开关；本阶段也不请求原生路由，仅测试回答。 |
+-| 7 | <code># Match the target produced by stage 03.</code> | 注释：下面的模型路径和 Top n 应与 03 实际产物相同。 |
+-| 8 | <code>export TOP_N="${TOP_N:-32}"</code> | 设置学习型 MoE 层保留的专家数，默认 32；前三层 hash 专家全部保留；非空外层值优先。 |
+-| 9 | <code>export OUTPUT_MODEL="${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}"</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
+-| 10 | <code>export SMOKE_SELECTION="${SMOKE_SELECTION:-:8}"</code> | 设置完整 test 文件的索引选择，默认 :8；null 表示完整 1319 题；非空外层值优先。 |
+-| 11 | <code>export SMOKE_RESULTS="${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}"</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_responses.jsonl；非空外层值优先。 |
+-| 12 | <code>export TEST_EVAL_PREFIX="${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_eval}"</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/smoke_eval；非空外层值优先。 |
+-| 14 | <code># These defaults are independent of the source-model collection process.</code> | 注释：测试阶段单独设置推理默认值，不会从先前用另一个 Bash 进程运行的 02 自动继承内部变量。 |
+-| 15 | <code>export NPU_COUNT="${NPU_COUNT:-16}"</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
+-| 16 | <code>export TP_SIZE="${TP_SIZE:-2}"</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
+-| 17 | <code>export DP_SIZE="${DP_SIZE:-8}"</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
+-| 18 | <code>export PP_SIZE="${PP_SIZE:-1}"</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
+-| 19 | <code>export PROMPT_LENGTH="${PROMPT_LENGTH:-512}"</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
+-| 20 | <code>export RESPONSE_LENGTH="${RESPONSE_LENGTH:-512}"</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+-| 21 | <code>export MAX_MODEL_LEN="${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}"</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+-| 22 | <code>export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}"</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 23 | <code>export MAX_NUM_SEQS="${MAX_NUM_SEQS:-48}"</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 24 | <code>export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 25 | <code>export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 26 | <code>export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 27 | <code>export VLLM_PORT="${VLLM_PORT:-8001}"</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 28 | <code>export SERVER_START_TIMEOUT="${SERVER_START_TIMEOUT:-1800}"</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
+-| 29 | <code>export SERVED_MODEL_NAME="${SERVED_MODEL_NAME:-pruning-model}"</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 30 | <code>export TEMPERATURE="${TEMPERATURE:-1.0}"</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 31 | <code>export TOP_P="${TOP_P:-1.0}"</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 32 | <code>export SEED="${SEED:-0}"</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 34 | <code>test -f "$DATA_DIR/test.parquet"</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 35 | <code>python3 "$UTIL_DIR/check_pruning_artifacts.py" model \</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
+-| 36 | <code>  --model "$OUTPUT_MODEL" --top-k "$TOP_N"</code> | 指定待测裁剪模型目录及预期学习型层专家数。 |
+-| 37 | <code>stamp="$(date -u +%Y%m%dT%H%M%S_%N)"</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 38 | <code>start_vllm_service "$OUTPUT_MODEL" false "$RUN_DIR/vllm_smoke_${stamp}.log"</code> | 预检并启动裁剪模型服务，不开启路由返回，等待健康就绪。 |
+-| 40 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
+-| 41 | <code>python3 "$UTIL_DIR/main_generation_server.py" \</code> | 运行逐题 HTTP 客户端，每题只生成一个非流式回答；不采集路由，每题完成后直接增量提交并 fsync 保存 JSONL。 |
+-| 42 | <code>  --dataset "$DATA_DIR/test.parquet" \</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 43 | <code>  --model "$OUTPUT_MODEL" \</code> | 记录待测裁剪模型的路径身份，供结果和续跑校验使用；实际模型加载由前面的服务完成。 |
+-| 44 | <code>  --server-url "$SERVER_URL" \</code> | 连接本脚本启动并已就绪的本地 HTTP 服务。 |
+-| 45 | <code>  --served-model-name "$SERVED_MODEL_NAME" \</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 46 | <code>  --output "$SMOKE_RESULTS" \</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
+-| 47 | <code>  --selection "$SMOKE_SELECTION" \</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 48 | <code>  --temperature "$TEMPERATURE" --top-p "$TOP_P" \</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
+-| 49 | <code>  --max-tokens "$RESPONSE_LENGTH" --seed "$SEED" \</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+-| 50 | <code>  2&gt;&amp;1 &#124; tee "$RUN_DIR/smoke_${stamp}.log"</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 51 | <code>stop_vllm_service</code> | 结束本脚本启动的服务及其进程组，释放设备，不停止已有任务。 |
+-| 53 | <code>python3 "$UTIL_DIR/check_pruning_artifacts.py" generation \</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+-| 54 | <code>  --dataset "$DATA_DIR/test.parquet" --results "$SMOKE_RESULTS" \</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+-| 55 | <code>  --selection "$SMOKE_SELECTION"</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+-| 56 | <code>python3 "$UTIL_DIR/main_eval.py" \</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 57 | <code>  data.path="$SMOKE_RESULTS" \</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 58 | <code>  +data.details_path="$TEST_EVAL_PREFIX.details.jsonl" \</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 59 | <code>  +data.summary_path="$TEST_EVAL_PREFIX.summary.json" \</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 60 | <code>  2&gt;&amp;1 &#124; tee "$RUN_DIR/smoke_eval_${stamp}.log"</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-
+-## _vllm_service.sh
+-
+-| 行号 | 原始行 | 说明 |
+-| --- | --- | --- |
+-| 1 | <code>#!/usr/bin/env bash</code> | 直接执行时通过 PATH 寻找 Bash；显式 bash 调用时由该解释器执行。 |
+-| 2 | <code># Sourced by stages 02 and 04; never attach to or stop an existing service.</code> | 注释：本文件由 02、04 加载，仅管理当前脚本创建的服务，不接管或停止已有服务。 |
+-| 4 | <code>stop_vllm_service() {</code> | 定义本次服务清理函数，供正常退出或 EXIT trap 调用。 |
+-| 5 | <code>  local service_pid="${_VLLM_SERVICE_PID:-}"</code> | 从本脚本保存的变量取得服务 PID；未启动时为空。 |
+-| 6 | <code>  [[ -n "$service_pid" ]] &#124;&#124; return 0</code> | 未保存本次服务 PID 时直接成功返回，允许重复清理。 |
+-| 7 | <code>  _VLLM_SERVICE_PID=</code> | 先清空记录的 PID，避免重复向旧进程组发信号。 |
+-| 8 | <code>  if kill -0 -- "-$service_pid" 2&gt;/dev/null; then</code> | 检查本次 setsid 进程组是否存在；负 ID 指向整个进程组。 |
+-| 9 | <code>    kill -TERM -- "-$service_pid" 2&gt;/dev/null &#124;&#124; true</code> | 仅向本次服务进程组发送 TERM，请求正常退出。 |
+-| 10 | <code>    for ((attempt = 0; attempt &lt; 30; attempt++)); do</code> | 最多进行 30 次退出检查。 |
+-| 11 | <code>      kill -0 -- "-$service_pid" 2&gt;/dev/null &#124;&#124; break</code> | 本次进程组已退出则提前结束循环。 |
+-| 12 | <code>      sleep 1</code> | 间隔一秒等待服务退出。 |
+-| 13 | <code>    done</code> | 结束退出等待循环。 |
+-| 14 | <code>    if kill -0 -- "-$service_pid" 2&gt;/dev/null; then</code> | 检查 TERM 等待后本次进程组是否仍存在。 |
+-| 15 | <code>      kill -KILL -- "-$service_pid" 2&gt;/dev/null &#124;&#124; true</code> | 仅强制结束仍未退出的本次服务进程组。 |
+-| 16 | <code>    fi</code> | 结束强制退出条件分支。 |
+-| 17 | <code>  fi</code> | 结束进程组存在性分支。 |
+-| 18 | <code>  wait "$service_pid" 2&gt;/dev/null &#124;&#124; true</code> | 回收本脚本启动的后台进程，清理返回值不覆盖原失败。 |
+-| 19 | <code>}</code> | 结束清理函数定义。 |
+-| 21 | <code>start_vllm_service() {</code> | 定义服务预检、启动和就绪等待函数。 |
+-| 22 | <code>  local model_path="$1" capture_routes="$2" service_log="$3"</code> | 保存调用方的模型路径、是否采集路由及服务日志路径。 |
+-| 23 | <code>  local topology=$((TP_SIZE * DP_SIZE * PP_SIZE))</code> | 计算 TP×DP×PP 使用的逻辑设备总数；EP 在 TP×DP 设备上组成。 |
+-| 24 | <code>  [[ "$PP_SIZE" == 1 &amp;&amp; "$NPU_COUNT" -gt 0 &amp;&amp; "$NPU_COUNT" -eq "$topology" ]] &#124;&#124; {</code> | 要求 PP=1、设备数为正且等于 TP×DP×PP，不符进入错误块。 |
+-| 25 | <code>    echo 'Require PP_SIZE=1 and NPU_COUNT=TP_SIZE*DP_SIZE*PP_SIZE.' &gt;&amp;2</code> | 向标准错误输出拓扑要求。 |
+-| 26 | <code>    return 2</code> | 预检失败，返回非零，调用方严格模式终止阶段。 |
+-| 27 | <code>  }</code> | 结束拓扑错误块。 |
+-| 28 | <code>  local visible="${ASCEND_RT_VISIBLE_DEVICES//[^,]/}"</code> | 删除设备列表中的非逗号字符，通过逗号数量计算设备数。 |
+-| 29 | <code>  [[ "$NPU_COUNT" -eq "$((${#visible} + 1))" ]] &#124;&#124; {</code> | 要求可见设备数量等于 NPU_COUNT。 |
+-| 30 | <code>    echo 'ASCEND_RT_VISIBLE_DEVICES count differs from NPU_COUNT.' &gt;&amp;2</code> | 向标准错误输出设备数不匹配。 |
+-| 31 | <code>    return 2</code> | 预检失败并返回非零。 |
+-| 32 | <code>  }</code> | 结束可见设备错误块。 |
+-| 33 | <code>  command -v vllm &gt;/dev/null</code> | 检查 vllm 命令可从 PATH 找到。 |
+-| 34 | <code>  command -v setsid &gt;/dev/null</code> | 检查用于创建独立会话的 setsid 命令存在。 |
+-| 35 | <code>  command -v curl &gt;/dev/null</code> | 检查用于健康探测的 curl 命令存在。 |
+-| 36 | <code>  python3 -c 'import importlib.metadata,re; v=importlib.metadata.version("vllm"); m=re.match(r"(\d+)\.(\d+)\.(\d+)",v); assert m and tuple(map(int,m.groups())) &gt;= (0,22,0), "Need vLLM &gt;=0.22.0 for base64 NPY HTTP routed_experts; found "+v; print("vllm="+v)'</code> | 读取实际安装 vLLM 版本，要求至少 0.22.0；这只是 base64 NPY HTTP 接口最低条件，不证明后端适配正确。 |
+-| 37 | <code>  local service_help</code> | 声明完整参数帮助文本的局部变量。 |
+-| 38 | <code>  service_help="$(vllm serve --help=all)"</code> | 获取实际 vLLM serve 的完整帮助，不启动推理。 |
+-| 39 | <code>  [[ "$service_help" == *--enable-return-routed-experts* &amp;&amp; "$service_help" == *--enable-prefix-caching* ]] &#124;&#124; {</code> | 确认实际程序暴露原生路由与 prefix caching 两个开关。 |
+-| 40 | <code>    echo 'Installed vLLM does not expose the required native route/prefix-cache flags.' &gt;&amp;2</code> | 缺失所需开关时向标准错误说明原因。 |
+-| 41 | <code>    return 2</code> | 返回非零并停止阶段。 |
+-| 42 | <code>  }</code> | 结束开关检查错误块。 |
+-| 43 | <code>  python3 -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.close()' "$VLLM_PORT"</code> | 尝试绑定回环地址端口；端口被占用则失败，不接管已有服务。 |
+-| 44 | <code>  export SERVER_URL="http://127.0.0.1:$VLLM_PORT"</code> | 将回环地址及端口组成客户端 SERVER_URL。 |
+-| 45 | <code>  local -a service_args=(</code> | 开始建立服务参数数组。 |
+-| 46 | <code>    serve "$model_path" --host 127.0.0.1 --port "$VLLM_PORT"</code> | vllm serve 加真实模型路径，只监听本机回环地址和指定端口。 |
+-| 47 | <code>    --served-model-name "$SERVED_MODEL_NAME"</code> | 指定 API 暴露的模型名。 |
+-| 48 | <code>    --tensor-parallel-size "$TP_SIZE" --data-parallel-size "$DP_SIZE"</code> | 指定张量并行度和数据并行实例数，默认 TP2/DP8。 |
+-| 49 | <code>    --pipeline-parallel-size "$PP_SIZE" --enable-expert-parallel</code> | 指定 PP=1 并开启专家并行；默认 EP 覆盖 TP2×DP8 共 16 个设备。 |
+-| 50 | <code>    --dtype bfloat16 --load-format safetensors --trust-remote-code</code> | 使用 BF16 和真实 safetensors 权重，允许模型目录的自定义代码。 |
+-| 51 | <code>    --enforce-eager --enable-prefix-caching</code> | 使用 eager 执行并保持 prefix caching 开启，满足当前原生路由机制要求。 |
+-| 52 | <code>    --max-model-len "$MAX_MODEL_LEN" --max-num-seqs "$MAX_NUM_SEQS"</code> | 设置总序列长度上限和引擎并发序列上限。 |
+-| 53 | <code>    --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"</code> | 设置每次调度 token 预算。 |
+-| 54 | <code>    --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" --seed "$SEED"</code> | 设置设备内存利用率及服务种子。 |
+-| 55 | <code>  )</code> | 结束服务参数数组。 |
+-| 56 | <code>  if [[ "$capture_routes" == true ]]; then</code> | 仅当调用方要求采集时追加路由开关，测试阶段跳过。 |
+-| 57 | <code>    service_args+=(--enable-return-routed-experts)</code> | 加入 --enable-return-routed-experts，让 HTTP 响应返回专家 ID。 |
+-| 58 | <code>  fi</code> | 结束采集开关条件分支。 |
+-| 59 | <code>  mkdir -p "$(dirname -- "$service_log")"</code> | 创建服务日志父目录，不删除既有内容。 |
+-| 60 | <code>  printf 'Starting:'</code> | 打印即将执行的命令前缀。 |
+-| 61 | <code>  printf ' %q' vllm "${service_args[@]}"</code> | 逐参数以 Shell 转义形式打印真实启动命令，便于审计。 |
+-| 62 | <code>  printf '\nServer log: %s\n' "$service_log"</code> | 打印本次服务日志位置。 |
+-| 63 | <code>  setsid vllm "${service_args[@]}" &gt;"$service_log" 2&gt;&amp;1 &amp;</code> | setsid 为本次服务建立独立会话/进程组，后台启动，输出写入专属服务日志。 |
+-| 64 | <code>  _VLLM_SERVICE_PID=$!</code> | 保存刚启动的后台 PID；该非交互 Shell 中 PID 也作为本次 setsid 进程组 ID。 |
+-| 65 | <code>  trap 'stop_vllm_service' EXIT</code> | 注册 EXIT 清理，只停止本脚本启动的服务，后续失败也会触发。 |
+-| 66 | <code>  trap 'exit 130' INT</code> | 收到 Ctrl+C 时以 130 退出并触发 EXIT 清理。 |
+-| 67 | <code>  trap 'exit 143' TERM</code> | 收到 TERM 时以 143 退出并触发 EXIT 清理。 |
+-| 68 | <code>  local deadline=$((SECONDS + SERVER_START_TIMEOUT))</code> | 以 Bash 运行秒数加超时预算计算就绪截止时间。 |
+-| 69 | <code>  until curl --noproxy '*' --silent --fail --max-time 2 "$SERVER_URL/health" &gt;/dev/null; do</code> | 绕过代理探测本机 /health，每次最长两秒；返回 HTTP 成功才结束等待。 |
+-| 70 | <code>    if ! kill -0 "$_VLLM_SERVICE_PID" 2&gt;/dev/null; then</code> | 服务尚未健康时检查本次主进程是否已经退出。 |
+-| 71 | <code>      echo "vLLM exited before readiness; inspect $service_log" &gt;&amp;2</code> | 提示服务提前退出及日志位置。 |
+-| 72 | <code>      return 1</code> | 启动失败返回非零，由 EXIT 清理本次进程组。 |
+-| 73 | <code>    fi</code> | 结束主进程退出检查。 |
+-| 74 | <code>    if (( SECONDS &gt;= deadline )); then</code> | 检查等待是否已超过启动截止时间。 |
+-| 75 | <code>      echo "vLLM readiness timeout; inspect $service_log" &gt;&amp;2</code> | 提示就绪超时及日志位置。 |
+-| 76 | <code>      return 1</code> | 超时返回非零，由 EXIT 清理本次进程组。 |
+-| 77 | <code>    fi</code> | 结束超时条件分支。 |
+-| 78 | <code>    sleep 1</code> | 等待一秒后再次健康探测。 |
+-| 79 | <code>  done</code> | 结束健康等待循环。 |
+-| 80 | <code>  kill -0 "$_VLLM_SERVICE_PID"</code> | 健康探测成功后再次确认本次服务主进程仍存在。 |
+-| 81 | <code>  printf 'vLLM ready at %s (owned process group %s)\n' "$SERVER_URL" "$_VLLM_SERVICE_PID"</code> | 打印服务就绪地址和自有进程组；就绪不代表已验证路由或模型质量。 |
+-| 82 | <code>}</code> | 结束启动函数定义。 |
++| 3 | <code>source &quot;$(dirname -- &quot;${BASH_SOURCE[0]}&quot;)/00_config.sh&quot;</code> | 加载共用路径并检查 SOURCE_MODEL、RUN_DIR 必填。 |
++| 4 | <code>unset TOPK_SAVE_PATH</code> | 取消继承的旧文本日志开关；本阶段也不请求原生路由，仅测试回答。 |
++| 6 | <code># Match the target produced by stage 03.</code> | 注释：下面的模型路径和 Top n 应与 03 实际产物相同。 |
++| 7 | <code>export TOP_N=&quot;${TOP_N:-32}&quot;</code> | 设置学习型 MoE 层保留的专家数，默认 32；前三层 hash 专家全部保留；非空外层值优先。 |
++| 8 | <code>export OUTPUT_MODEL=&quot;${OUTPUT_MODEL:-$RUN_DIR/model-top${TOP_N}}&quot;</code> | 设置裁剪模型目录，默认 RUN_DIR/model-topN；03 与 04 应使用相同值；非空外层值优先。 |
++| 9 | <code>export SMOKE_SELECTION=&quot;${SMOKE_SELECTION:-:8}&quot;</code> | 设置完整 test 文件的索引选择，默认 :8；null 表示完整 1319 题；非空外层值优先。 |
++| 10 | <code>export SMOKE_RESULTS=&quot;${SMOKE_RESULTS:-$RUN_DIR/smoke_responses.jsonl}&quot;</code> | 设置测试结果 JSONL 路径，默认 RUN_DIR/smoke_responses.jsonl；非空外层值优先。 |
++| 11 | <code>export TEST_EVAL_PREFIX=&quot;${TEST_EVAL_PREFIX:-$RUN_DIR/smoke_eval}&quot;</code> | 设置测试评分明细与汇总文件前缀，默认 RUN_DIR/smoke_eval；非空外层值优先。 |
++| 13 | <code># These defaults are independent of the source-model collection process.</code> | 注释：测试阶段单独设置推理默认值，不会从先前用另一个 Bash 进程运行的 02 自动继承内部变量。 |
++| 14 | <code>export NPU_COUNT=&quot;${NPU_COUNT:-16}&quot;</code> | 设置本次服务的逻辑 NPU 总数，默认 16，必须等于 TP×DP×PP 和可见设备数；非空外层值优先。 |
++| 15 | <code>export TP_SIZE=&quot;${TP_SIZE:-2}&quot;</code> | 设置每个推理实例的张量并行度，默认 2；非空外层值优先。 |
++| 16 | <code>export DP_SIZE=&quot;${DP_SIZE:-8}&quot;</code> | 设置数据并行推理实例数，默认 8，即 8 个 TP2 推理实例；非空外层值优先。 |
++| 17 | <code>export PP_SIZE=&quot;${PP_SIZE:-1}&quot;</code> | 设置流水线并行度，限定为 1；非空外层值优先。 |
++| 18 | <code>export PROMPT_LENGTH=&quot;${PROMPT_LENGTH:-512}&quot;</code> | 设置提示 token 预算，默认 512，与回答预算一起决定总长度；非空外层值优先。 |
++| 19 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
++| 20 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
++| 21 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
++| 22 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
++| 23 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 24 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 25 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 26 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8001}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 27 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
++| 28 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 29 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 30 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 31 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 33 | <code>test -f &quot;$DATA_DIR/test.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 34 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; model &#92;</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
++| 35 | <code>  --model &quot;$OUTPUT_MODEL&quot; --top-k &quot;$TOP_N&quot;</code> | 指定待检查的裁剪模型目录及预期学习型层专家数。此处只校验模型产物，不启动服务。 |
++| 36 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 38 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
++| 39 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
++| 40 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 41 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
++| 42 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 43 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 44 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 45 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
++| 46 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 47 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 48 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 49 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 50 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 51 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 52 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot; &#92;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
++| 53 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 54 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
++| 55 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 56 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
++| 57 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
++| 58 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 60 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
++| 61 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
++| 62 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
++| 63 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 64 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 65 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 66 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 67 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+--- /dev/null
++++ b/tests/test_generation_service.py
+@@ -0,0 +1,255 @@
++"""CPU-only lifecycle checks for generation-owned vLLM services.
++
++Tiny HTTP/sleep processes replace vLLM; these tests do not exercise NPU
++kernels, model loading or the correctness of routed-expert capture.
++"""
++
++import os
++import signal
++import socket
++import subprocess
++import sys
++import tempfile
++import types
++import unittest
++from pathlib import Path
++from unittest import mock
++import importlib.util
++
++
++MODULE_PATH = Path(__file__).resolve().parents[1] / "util" / "main_generation_server.py"
++SPEC = importlib.util.spec_from_file_location("service_generation", MODULE_PATH)
++generation = importlib.util.module_from_spec(SPEC)
++SPEC.loader.exec_module(generation)
++
++
++def arguments(root, *extra):
++    return generation.build_parser().parse_args([
++        "--dataset", str(root / "input.parquet"), "--model", str(root / "model"),
++        "--output", str(root / "results.jsonl"), "--npu-count", "1",
++        "--tensor-parallel-size", "1", "--data-parallel-size", "1",
++        "--server-start-timeout", "3", *extra,
++    ])
++
++
++def unused_port():
++    with socket.socket() as probe:
++        probe.bind(("127.0.0.1", 0))
++        return probe.getsockname()[1]
++
++
++def http_command(port, ignore_term=False):
++    code = "\n".join([
++        "import signal",
++        "from http.server import BaseHTTPRequestHandler, HTTPServer",
++        "class Handler(BaseHTTPRequestHandler):",
++        "    def do_GET(self):",
++        "        self.send_response(200)",
++        "        self.end_headers()",
++        "    def log_message(self, *args): pass",
++        "signal.signal(signal.SIGTERM, signal.SIG_IGN)" if ignore_term else "",
++        f"HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()",
++    ])
++    return [sys.executable, "-u", "-c", code]
++
++
++class ParserAndCommandTests(unittest.TestCase):
++    def test_defaults_start_local_tp2_dp8_and_log_beside_output(self):
++        args = generation.build_parser().parse_args([
++            "--dataset", "/input.parquet", "--model", "/model", "--output", "/tmp/results.jsonl"
++        ])
++        self.assertIsNone(args.server_url)
++        self.assertEqual((args.npu_count, args.tensor_parallel_size, args.data_parallel_size,
++                          args.pipeline_parallel_size), (16, 2, 8, 1))
++        service = generation.LocalVllmService(args, "/model")
++        self.assertEqual(service.log_path.parent, Path(args.output).resolve().parent)
++        self.assertTrue(service.log_path.name.startswith("results.vllm."))
++
++    def test_command_contains_native_capture_and_existing_serving_options(self):
++        with tempfile.TemporaryDirectory() as directory:
++            args = arguments(Path(directory), "--capture-routed-experts")
++            service = generation.LocalVllmService(args, "/model")
++            help_result = types.SimpleNamespace(stdout="--enable-prefix-caching --enable-return-routed-experts")
++            with mock.patch.object(generation.shutil, "which", return_value="/bin/vllm"), \
++                    mock.patch.object(generation.importlib.metadata, "version", return_value="0.30.0+empty"), \
++                    mock.patch.object(generation.subprocess, "run", return_value=help_result):
++                command = service._command()
++            self.assertEqual(command[:3], ["/bin/vllm", "serve", "/model"])
++            for flag in ("--enable-expert-parallel", "--trust-remote-code", "--enforce-eager",
++                         "--enable-prefix-caching", "--enable-return-routed-experts"):
++                self.assertIn(flag, command)
++            self.assertEqual(command[command.index("--dtype") + 1], "bfloat16")
++            self.assertEqual(command[command.index("--load-format") + 1], "safetensors")
++
++
++@unittest.skipUnless(os.name == "posix", "Local service ownership uses Linux/POSIX process groups")
++class ServiceLifecycleTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.root = Path(self.temp.name)
++        self.args = arguments(self.root, "--server-port", str(unused_port()))
++        self.environment = mock.patch.dict(os.environ)
++        self.environment.start()
++        os.environ.pop("ASCEND_RT_VISIBLE_DEVICES", None)
++        self.spawned = []
++        real_popen = subprocess.Popen
++
++        def record_process(*args, **kwargs):
++            child = real_popen(*args, **kwargs)
++            self.spawned.append(child)
++            return child
++
++        self.popen_patch = mock.patch.object(generation.subprocess, "Popen", side_effect=record_process)
++        self.popen = self.popen_patch.start()
++
++    def tearDown(self):
++        # Guard against leaks even when a test assertion fails.
++        for child in self.spawned:
++            if child.poll() is None:
++                try:
++                    os.killpg(child.pid, signal.SIGKILL)
++                except ProcessLookupError:
++                    pass
++                child.wait()
++        self.popen_patch.stop()
++        self.environment.stop()
++        self.temp.cleanup()
++
++    def service(self, command=None, stop_timeout=0.3):
++        service = generation.LocalVllmService(self.args, "/model", stop_timeout=stop_timeout)
++        service._command = mock.Mock(return_value=command or http_command(self.args.server_port))
++        return service
++
++    def test_occupied_port_rejects_without_starting_or_stopping_foreign_service(self):
++        with socket.socket() as foreign:
++            foreign.bind(("127.0.0.1", self.args.server_port))
++            foreign.listen()
++            service = self.service()
++            with self.assertRaisesRegex(RuntimeError, "refusing to attach"), \
++                    mock.patch.object(generation.os, "killpg") as killpg:
++                with service:
++                    self.fail("An occupied port must not become ready")
++            service._command.assert_not_called()
++            self.popen.assert_not_called()
++            killpg.assert_not_called()
++            self.assertEqual(foreign.getsockname()[1], self.args.server_port)
++
++    def test_early_exit_is_reported_and_reaped(self):
++        service = self.service([sys.executable, "-c", "raise SystemExit(7)"])
++        with self.assertRaisesRegex(RuntimeError, "exit=7"):
++            with service:
++                self.fail("An exited child must not become ready")
++        self.assertEqual(self.spawned[0].returncode, 7)
++        self.assertIsNone(service.process)
++        self.assertIsNone(service.log_file)
++
++    def test_timeout_cleans_up_owned_process(self):
++        self.args.server_start_timeout = 0.1
++        service = self.service([sys.executable, "-c", "import time; time.sleep(30)"])
++        with self.assertRaisesRegex(TimeoutError, "readiness timeout"):
++            with service:
++                self.fail("A sleeping child must not become ready")
++        self.assertIsNotNone(self.spawned[0].poll())
++        self.assertIsNone(service.log_file)
++
++    def test_readiness_ignores_http_proxy_and_normal_exit_stops_owned_group(self):
++        os.environ["HTTP_PROXY"] = "http://127.0.0.1:1"
++        os.environ["HTTPS_PROXY"] = "http://127.0.0.1:1"
++        service = self.service()
++        with service as url:
++            self.assertEqual(url, f"http://127.0.0.1:{self.args.server_port}")
++            child = service.process
++            self.assertIsNone(child.poll())
++        self.assertIsNotNone(child.poll())
++        self.assertTrue(service.log_path.is_file())
++        with self.assertRaises(ProcessLookupError):
++            os.killpg(child.pid, 0)
++
++    def test_generation_exception_stops_owned_service(self):
++        service = self.service()
++        with mock.patch.object(generation, "LocalVllmService", return_value=service):
++            with self.assertRaisesRegex(RuntimeError, "generation failed"):
++                with generation.generation_server(self.args, "/model"):
++                    raise RuntimeError("generation failed")
++        self.assertIsNotNone(self.spawned[0].poll())
++
++    def test_sigint_and_sigterm_unwind_cleanup_and_restore_original_handlers(self):
++        for signum in (signal.SIGINT, signal.SIGTERM):
++            with self.subTest(signum=signum):
++                self.args.server_port = unused_port()
++                service = self.service()
++                previous = {value: signal.getsignal(value) for value in (signal.SIGINT, signal.SIGTERM)}
++                with self.assertRaises(SystemExit) as caught:
++                    with service:
++                        signal.getsignal(signum)(signum, None)
++                self.assertEqual(caught.exception.code, 128 + signum)
++                self.assertIsNotNone(self.spawned[-1].poll())
++                for value, handler in previous.items():
++                    self.assertEqual(signal.getsignal(value), handler)
++
++    def test_unresponsive_service_is_killed_after_term_grace(self):
++        service = self.service(http_command(self.args.server_port, ignore_term=True), stop_timeout=0.05)
++        with service:
++            child = service.process
++        self.assertEqual(child.returncode, -signal.SIGKILL)
++
++    def test_popen_failure_closes_log_and_restores_handlers(self):
++        service = self.service()
++        previous = {value: signal.getsignal(value) for value in (signal.SIGINT, signal.SIGTERM)}
++        self.popen.side_effect = OSError("spawn failed")
++        with self.assertRaisesRegex(OSError, "spawn failed"):
++            with service:
++                self.fail("Failed Popen must not become ready")
++        self.assertIsNone(service.log_file)
++        for value, handler in previous.items():
++            self.assertEqual(signal.getsignal(value), handler)
++
++    def test_invalid_topology_and_visible_devices_fail_before_spawn(self):
++        self.args.data_parallel_size = 2
++        with self.assertRaisesRegex(ValueError, "TP\\*DP\\*PP"):
++            with self.service():
++                self.fail("Invalid topology must not launch")
++        self.args.data_parallel_size = 1
++        os.environ["ASCEND_RT_VISIBLE_DEVICES"] = "0,1"
++        with self.assertRaisesRegex(ValueError, "ASCEND_RT_VISIBLE_DEVICES"):
++            with self.service():
++                self.fail("Invalid visible device count must not launch")
++        self.popen.assert_not_called()
++
++
++class EntryPointOwnershipTests(unittest.TestCase):
++    def test_explicit_external_service_never_starts_or_stops_local_service(self):
++        args = types.SimpleNamespace(server_url="http://foreign:8123")
++        with mock.patch.object(generation, "LocalVllmService") as service:
++            with self.assertRaisesRegex(RuntimeError, "request failed"):
++                with generation.generation_server(args, "/model") as url:
++                    self.assertEqual(url, args.server_url)
++                    raise RuntimeError("request failed")
++            service.assert_not_called()
++
++    @unittest.skipUnless(os.name == "posix", "JSONL writer locking uses Linux fcntl")
++    def test_empty_selection_and_invalid_checkpoint_do_not_start_service(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            args = arguments(root, "--selection", "[]")
++            Path(args.dataset[0]).write_bytes(b"fixture-parquet-bytes")
++            frame = types.SimpleNamespace(to_dict=lambda **kwargs: [
++                {"prompt": [{"role": "user", "content": "1+1?"}]}
++            ])
++            pandas = types.SimpleNamespace(read_parquet=lambda path: frame, concat=lambda *a, **kw: frame)
++            with mock.patch.dict(sys.modules, {"pandas": pandas}), \
++                    mock.patch.object(generation, "generation_server") as server:
++                generation.run_generation(args)
++                server.assert_not_called()
++                # A mismatched checkpoint must fail before touching service lifecycle.
++                args.selection = "null"
++                original = ('{"id":0,"responses":["2"],"dataset_sha256":"' + "b" * 64 + '"}\n').encode()
++                Path(args.output).write_bytes(original)
++                with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
++                    generation.run_generation(args)
++                server.assert_not_called()
++                self.assertEqual(Path(args.output).read_bytes(), original)
++
++
++if __name__ == "__main__":
++    unittest.main()
+--- a/util/README_incremental_generation.md
++++ b/util/README_incremental_generation.md
+@@ -1,6 +1,6 @@
+ # GSM8K 单次生成、原生专家路由与断点续跑
+ 
+-本说明对应 [main_generation_server.py](main_generation_server.py) 和 [main_eval.py](main_eval.py)。生成器通过 HTTP 调用独立启动的 `vllm serve`，逐题保存唯一回答，并归档该请求的原生 `routed_experts` 返回。生成器使用 argparse；评测器继续使用已安装 verl 的 Hydra `evaluation` 配置，两者参数格式不同。
++本说明对应 [main_generation_server.py](main_generation_server.py) 和 [main_eval.py](main_eval.py)。生成器默认自行启动并管理 `vllm serve` 子进程，通过原生 HTTP 逐题保存唯一回答，并归档该请求的 `routed_experts` 返回。显式传入 `--server-url` 时连接外部已有服务。生成器使用 argparse；评测器继续使用已安装 verl 的 Hydra `evaluation` 配置，两者参数格式不同。
+ 
+ `gsm8k.py` 保持 verl v0.10.0 提交 `769b3e600203af5257caad7b7cdb4588b75e4e2e` 的官方原版。生成器不再通过 verl/Ray rollout 启动服务；该来源提交也不表示 vLLM 服务版本。
+ 
+@@ -8,7 +8,7 @@
+ 
+ 执行环境须支持以下完整组合：原生 `--enable-return-routed-experts` 开关、非流式 Chat Completions 的 base64 NPY 返回、DeepSeek-V4 的全部 MoE 层路由，以及实际部署的 Ascend 后端。只有开关存在，不能证明模型和后端已经实现返回；缺少合法路由时本工具直接报错。
+ 
+-服务须开启 prefix caching，使用 PP1、DCP1、PCP1。完整启动命令与版本条件见 [上级 README](../README_zh.md) 和 `script/02_collect_experts.sh`。不要沿用旧采集方案禁用 prefix caching 的参数，也不能仅凭旧 v0.10.0 镜像名认定原生接口可用。
++生成器自启服务时开启 prefix caching，使用 PP1、DCP1、PCP1。服务参数与版本条件见 [上级 README](../README_zh.md)、[工具说明](README_zh.md) 和 `script/02_collect_experts.sh`。不要沿用旧采集方案禁用 prefix caching 的参数，也不能仅凭旧 v0.10.0 镜像名认定原生接口可用。显式连接外部服务时，调用方须自行保证这些启动选项。
+ 
+ 本方案不安装 TXT 路由采集补丁，不使用私有 `capture_patch.py`，不依赖 `TOPK_SAVE_PATH`。启动和 warmup 不属于某条已提交题目的响应，因此不被频次工具扫描，无须清除或合并 warmup TXT。
+ 
+@@ -27,14 +27,18 @@
+ 
+ ## 2 每题一个结果，保存原始位置 ID
+ 
+-服务已按采集要求就绪后，直接调用：
++直接调用生成器；无需先单独启动服务：
+ 
+ ```bash
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" \
+   --model "$SOURCE_MODEL" \
+-  --server-url http://127.0.0.1:8000 \
+-  --served-model-name pruning-model \
++  --served-model-name pruning-model --server-port 8000 \
++  --server-log "$RUN_DIR/collection_vllm.log" --server-start-timeout 1800 \
++  --npu-count 16 --tensor-parallel-size 2 --data-parallel-size 8 \
++  --pipeline-parallel-size 1 --max-model-len 1024 \
++  --max-num-batched-tokens 1024 --max-num-seqs 48 \
++  --gpu-memory-utilization 0.8 \
+   --output "$RUN_DIR/train_responses.jsonl" \
+   --selection null \
+   --capture-routed-experts \
+@@ -43,7 +47,11 @@
+   --layers 43 --experts 256 --experts-per-token 6 --hash-layers 3
+ ```
+ 
+-`--server-url` 和 `--served-model-name` 必须对应实际服务。`--model` 记录源模型绝对路径用于身份核验，不加载模型，也不能证明 HTTP 服务实际加载的权重内容。服务要求 API key 时设置 `VLLM_API_KEY`；默认请求头使用 `token-abc123`。
++`--model` 同时用于启动服务和记录源模型绝对路径。设备数须等于 TP×DP×PP；设备可见性仍通过外部 `ASCEND_RT_VISIBLE_DEVICES` 设置。自启服务固定监听 `127.0.0.1`，启用 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching；采集模式额外启用 `--enable-return-routed-experts`。`--server-log` 可省略，默认在 output 邻近目录生成时间戳日志。
++
++生成器先验证数据与已有结果，确认有待生成样例后才检查端口并启动服务。它等待 `/health` 成功，检测提前退出和启动超时；正常结束、异常、INT/TERM 时仅清理自身启动的进程组。选中样例已全部完成时直接结束，不启动 vLLM。
++
++若需使用已经运行的服务，显式增加 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 对应实际服务。此模式不启动或终止外部服务。模型路径记录不能证明外部服务实际加载的权重内容，也不是权重内容 hash。服务要求 API key 时设置 `VLLM_API_KEY`；默认请求头使用 `token-abc123`。
+ 
+ 每条请求固定 `n=1, stream=false`，同时只提交一道题。回答和路由校验成功后先保存原始响应 artifact，再追加结果 JSONL，`flush + fsync` 后才请求下一题。该设计优先保证提交边界，不以并发吞吐为目标。裁剪模型仅做答案测试时，省略 `--capture-routed-experts`、`--routes-dir` 及路由维度参数即可。
+ 
+@@ -125,7 +133,12 @@
+ ```bash
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+-  --server-url http://127.0.0.1:8000 --served-model-name pruning-model \
++  --served-model-name pruning-model --server-port 8000 \
++  --server-log "$RUN_DIR/continued_vllm.log" --server-start-timeout 1800 \
++  --npu-count 16 --tensor-parallel-size 2 --data-parallel-size 8 \
++  --pipeline-parallel-size 1 --max-model-len 1024 \
++  --max-num-batched-tokens 1024 --max-num-seqs 48 \
++  --gpu-memory-utilization 0.8 \
+   --output "$RUN_DIR/continued_responses.jsonl" \
+   --resume-path "$RUN_DIR/train_responses.jsonl" \
+   --selection '[1,3,4,5,8]' \
+@@ -138,7 +151,7 @@
+ 
+ 继续前检查已有与导入文件的全部记录，要求合法且一致的 `dataset_sha256`，与当前输入指纹相同；有 `_generation` 时还检查输入摘要、模型路径和采样参数。采集模式还要求后端、采集开关、模型别名、routing dimensions 匹配，并逐条核验 artifact。旧 TXT 流程无请求级 route 的 checkpoint 不能用于原生采集续跑，应在新目录重新采集，不能补填字段绕过。
+ 
+-上述校验在创建或修复输出前执行，在 Linux `fcntl` 独占锁内再次核验。仅末尾未换行的残缺记录可备份为 `*.incomplete.*.bak` 后修复；中间损坏、重复 ID、冲突结果和无效记录均报错。普通非采集生成可兼容有匹配数据指纹但缺 `_generation` 的旧结果并告警，该兼容不证明模型身份。
++上述校验在创建或修复输出前执行，在 Linux `fcntl` 独占锁内再次核验，并在默认自启服务前完成；校验失败不会启动 vLLM。仅末尾未换行的残缺记录可备份为 `*.incomplete.*.bak` 后修复；中间损坏、重复 ID、冲突结果和无效记录均报错。普通非采集生成可兼容有匹配数据指纹但缺 `_generation` 的旧结果并告警，该兼容不证明模型身份。
+ 
+ 提交顺序始终是 artifact → JSONL。若响应归档后、JSONL 持久化前中断，可能留下未被引用的孤立 artifact；该题续跑重新请求。统计只读已提交 JSONL 的引用，孤立文件不计入，完整提交的样例不重复生成。无需再合并 `previous_capture` 或手动排除 warmup。
+ 
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -2,12 +2,12 @@
+ 
+ 本说明对应当前目录的五个工具。采集方式为 `vllm serve --enable-return-routed-experts` 原生 HTTP 返回，流程为：数据检查 → 单次生成与请求级路由归档 → 结果和路由检查 → 答案评分 → 专家频次统计 → 权重裁剪 → 结构检查 → 真实模型测试。
+ 
+-不再读取 rank TXT，不依赖 `TOPK_SAVE_PATH`、recipe TXT 采集补丁或私有 `capture_patch.py`。生成器不启动 verl/Ray rollout；`main_eval.py` 保留 verl 的 Hydra 配置和评分接口。完整服务启动和阶段流程见 [上级 README](../README_zh.md)、[脚本说明](../script/README_scripts_zh.md)，数据身份和恢复细节见 [增量生成说明](README_incremental_generation.md)。
++不再读取 rank TXT，不依赖 `TOPK_SAVE_PATH`、recipe TXT 采集补丁或私有 `capture_patch.py`。生成器默认自行启动并管理 `vllm serve` 子进程，通过原生 HTTP 逐题推理，不使用 verl/Ray rollout；`main_eval.py` 保留 verl 的 Hydra 配置和评分接口。完整服务启动和阶段流程见 [上级 README](../README_zh.md)、[脚本说明](../script/README_scripts_zh.md)，数据身份和恢复细节见 [增量生成说明](README_incremental_generation.md)。
+ 
+ | 工具 | 主要输入 | 主要输出 |
+ | --- | --- | --- |
+ | `check_pruning_artifacts.py` | 数据集、JSONL 或裁剪模型 | 数据/结果/路由/模型结构检查 |
+-| `main_generation_server.py` | 完整 Parquet、HTTP 服务、可选 checkpoint | 逐题结果 JSONL、原始 HTTP 响应 gzip |
++| `main_generation_server.py` | 完整 Parquet、模型、自启服务配置或显式外部服务、可选 checkpoint | 逐题结果 JSONL、原始 HTTP 响应 gzip |
+ | `main_eval.py` | 已完成回答 JSONL/Parquet | 逐题评分与汇总 |
+ | `merge_topk_logs.py` | 完整 Parquet、已提交 JSONL 及其 artifact | 每层 prefill/decode/total 频次及来源清单 |
+ | `rebuild_top8.py` | BF16 原模型、原生频次与来源产物 | 每层保留 Top n 的模型及裁剪清单 |
+@@ -31,7 +31,7 @@
+ | 操作 | 主要 Python 依赖 |
+ | --- | --- |
+ | 数据检查 | pandas、Parquet 引擎、transformers tokenizer |
+-| HTTP 生成及原生 artifact | pandas、Parquet 引擎、aiohttp、NumPy；Linux `fcntl` 文件锁 |
++| HTTP 生成及原生 artifact | pandas、Parquet 引擎、aiohttp、NumPy；Linux `fcntl` 文件锁；自启服务还需可用的 `vllm` CLI |
+ | 结果/route 检查及频次统计 | pandas、Parquet 引擎、NumPy及同目录生成器公共函数 |
+ | 离线评测 | Hydra/OmegaConf、已安装 verl 及其 scorer；Parquet 输入还需 pandas |
+ | 权重重建 | PyTorch、safetensors；来源校验仍使用原生路由与频次工具 |
+@@ -83,12 +83,17 @@
+ 
+ ### 功能与调用
+ 
+-生成器调用已经启动的 HTTP 服务，不加载模型、不启动服务，不读取 rollout 的 Hydra 配置。采集服务须开启原生 routed experts；配套 `02_collect_experts.sh` 负责服务生命周期。
++生成器默认根据 `--model` 在内部启动 `vllm serve` 子进程，等待 HTTP `/health` 就绪后逐题推理，并在返回前清理自身启动的服务进程组。配套 `02_collect_experts.sh` 只向该 Python 入口传参并运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
+ 
+ ```bash
+ python3 "$UTIL_DIR/main_generation_server.py" \
+   --dataset "$DATA_DIR/train.parquet" --model "$SOURCE_MODEL" \
+-  --server-url http://127.0.0.1:8000 --served-model-name pruning-model \
++  --served-model-name pruning-model --server-port 8000 \
++  --server-log "$RUN_DIR/collection_vllm.log" --server-start-timeout 1800 \
++  --npu-count 16 --tensor-parallel-size 2 --data-parallel-size 8 \
++  --pipeline-parallel-size 1 --max-model-len 1024 \
++  --max-num-batched-tokens 1024 --max-num-seqs 48 \
++  --gpu-memory-utilization 0.8 \
+   --output "$RUN_DIR/train_responses.jsonl" --selection null \
+   --capture-routed-experts --routes-dir "$RUN_DIR/routed_experts" \
+   --temperature 1.0 --top-p 1.0 --max-tokens 512 --seed 0 \
+@@ -98,8 +103,8 @@
+ | 参数 | 默认或要求 | 作用 |
+ | --- | --- | --- |
+ | `--dataset` | 必填，可重复 | 按参数顺序拼接完整 Parquet |
+-| `--model` | 必填 | 记录源模型绝对路径，不自行加载 |
+-| `--server-url` | `http://127.0.0.1:8000` | Chat Completions 服务根地址 |
++| `--model` | 必填 | 自启服务使用的模型路径，同时记录绝对路径用于续跑核验 |
++| `--server-url` | 默认不设置 | 显式设置时连接外部 Chat Completions 服务，不启动或终止该服务 |
+ | `--served-model-name` | `pruning-model` | 请求使用的服务模型别名 |
+ | `--output` | 必填 | 增量 JSONL，已有文件自动续跑 |
+ | `--selection` | `null` | 原始位置切片或列表 |
+@@ -111,6 +116,23 @@
+ | `--prompt-key` | `prompt` | 输入消息列 |
+ | `--layers / --experts / --experts-per-token / --hash-layers` | `43 / 256 / 6 / 3` | 路由维度与 hash 层数 |
+ 
++自启服务参数如下；设备可见性仍通过外部 `ASCEND_RT_VISIBLE_DEVICES` 配置，`PYTORCH_NPU_ALLOC_CONF` 等运行环境变量原样由子进程继承。
++
++| 参数 | 默认值 | 作用 |
++| --- | --- | --- |
++| `--npu-count` | `16` | 预期设备数，须等于 TP×DP×PP |
++| `--tensor-parallel-size / --data-parallel-size / --pipeline-parallel-size` | `2 / 8 / 1` | 服务并行配置，本流程只支持 PP1 |
++| `--server-port` | `8000` | 本机 `127.0.0.1` 的服务端口 |
++| `--server-log` | output 邻近目录的时间戳日志 | vLLM 服务标准输出与错误日志 |
++| `--server-start-timeout` | `1800` 秒 | 等待服务健康检查成功的最长时间 |
++| `--max-model-len` | `1024` | 服务支持的总序列长度 |
++| `--max-num-batched-tokens / --max-num-seqs` | `1024 / 48` | 服务调度上限 |
++| `--gpu-memory-utilization` | `0.8` | vLLM 设备内存预算比例 |
++
++自启服务固定开启 expert parallel、BF16、safetensors、`trust_remote_code`、eager 和 prefix caching。采集模式额外启用 `--enable-return-routed-experts`。先完成数据与 checkpoint 校验，再决定是否需要服务；所有选中 ID 已完成时不启动 vLLM。有待生成样例时先检查端口空闲，再启动独立进程组，检测启动超时和提前退出。正常结束、异常或 INT/TERM 均清理自身进程组。
++
++若需连接已经运行的服务，显式传入 `--server-url http://127.0.0.1:8000`，并使 `--served-model-name` 与该服务一致。此模式不负责外部服务的启动、停止或命令行参数，调用方须自行开启采集所需的原生路由、prefix caching 等选项。
++
+ 每题固定 `n=1, stream=false`，只允许一个请求在途。唯一回答追加并 `flush + fsync` 后才开始下一题。设置 seed 不保证跨后端、拓扑和版本的逐位一致性。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`。
+ 
+ ### ID、指纹与恢复
+@@ -121,7 +143,7 @@
+ 
+ 续跑检查全部现有/导入记录的文件指纹、ID、回答，以及 `_generation` 中的输入摘要、模型路径和采样参数。原生采集进一步要求后端 `vllm-http`、采集开关、服务模型别名与 routing dimensions 一致，且每条 artifact 可验证。旧无 route 的 TXT checkpoint 不能继续原生采集，不要补填元数据绕过，应使用新目录重采。
+ 
+-校验在创建或修复输出前执行，独占锁内再次核验。仅未换行的残缺末尾可备份后修复；中间损坏、重复 ID、冲突或身份变化直接退出。模型绝对路径不是权重内容 hash，也不证明 HTTP 服务实际模型身份。
++校验在创建或修复输出前执行，独占锁内再次核验，并在默认自启服务前完成。仅未换行的残缺末尾可备份后修复；中间损坏、重复 ID、冲突或身份变化直接退出。模型绝对路径不是权重内容 hash；尤其连接外部服务时，路径记录也不证明 HTTP 服务实际模型身份。
+ 
+ ### 原生响应与路由计数
+ 
+--- a/util/main_generation_server.py
++++ b/util/main_generation_server.py
+@@ -18,7 +18,8 @@
+ dataset row position as id, the full dataset SHA256, original metadata, and
+ exactly one response. With --capture-routed-experts, each committed result
+ references an immutable raw HTTP response containing the native base64 NPY
+-expert IDs. Start vLLM separately with --enable-return-routed-experts.
++expert IDs. By default this entry point starts and stops its own vLLM HTTP
++service. Pass --server-url only to use an independently managed service.
+ """
+ 
+ import argparse
+@@ -27,17 +28,244 @@
+ import base64
+ import gzip
+ import hashlib
++import importlib.metadata
+ import importlib.util
+ import io
+ import json
+ import os
++import re
++import shlex
++import shutil
++import signal
++import socket
++import subprocess
+ import time
++import urllib.error
++import urllib.request
+ import warnings
+ from collections.abc import Mapping
++from contextlib import contextmanager
+ from pathlib import Path
+ 
+ UPSTREAM_COMMIT = "769b3e600203af5257caad7b7cdb4588b75e4e2e"
+ ARTIFACT_SCHEMA = "vllm-http-routed-experts-v1"
++
++
++class LocalVllmService:
++    """Own one local vLLM process group, including startup and failure cleanup.
++
++    This Linux/Ascend lifecycle never attaches to an occupied port and never
++    sends signals to processes outside the session created by this object.
++    """
++
++    def __init__(self, args, model_path, *, stop_timeout=30.0):
++        self.args = args
++        self.model_path = str(model_path)
++        self.port = getattr(args, "server_port", 8000)
++        self.url = f"http://127.0.0.1:{self.port}"
++        self.start_timeout = getattr(args, "server_start_timeout", 1800)
++        self.stop_timeout = stop_timeout
++        explicit_log = getattr(args, "server_log", None)
++        output = Path(args.output).expanduser().resolve()
++        self.log_path = Path(explicit_log).expanduser().resolve() if explicit_log else output.with_name(
++            f"{output.stem}.vllm.{time.strftime('%Y%m%d_%H%M%S')}.{time.time_ns()}.log"
++        )
++        self.process = None
++        self.log_file = None
++        self.previous_handlers = {}
++
++    def _validate(self):
++        if os.name != "posix":
++            raise RuntimeError("Local vLLM startup requires Linux/POSIX process groups; use --server-url otherwise")
++        sizes = {
++            "npu-count": getattr(self.args, "npu_count", 16),
++            "tensor-parallel-size": getattr(self.args, "tensor_parallel_size", 2),
++            "data-parallel-size": getattr(self.args, "data_parallel_size", 8),
++            "pipeline-parallel-size": getattr(self.args, "pipeline_parallel_size", 1),
++            "max-model-len": getattr(self.args, "max_model_len", 1024),
++            "max-num-batched-tokens": getattr(self.args, "max_num_batched_tokens", 1024),
++            "max-num-seqs": getattr(self.args, "max_num_seqs", 48),
++        }
++        if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in sizes.values()):
++            raise ValueError("NPU counts, parallel sizes and server sequence/token limits must be positive integers")
++        tp, dp, pp = (sizes[key] for key in (
++            "tensor-parallel-size", "data-parallel-size", "pipeline-parallel-size"
++        ))
++        if pp != 1 or sizes["npu-count"] != tp * dp * pp:
++            raise ValueError("Require pipeline-parallel-size=1 and npu-count=TP*DP*PP")
++        visible = os.environ.get("ASCEND_RT_VISIBLE_DEVICES")
++        if visible is not None:
++            devices = [value.strip() for value in visible.split(",")]
++            if (not all(value.isdecimal() for value in devices)
++                    or len(set(map(int, devices))) != len(devices)
++                    or len(devices) != sizes["npu-count"]):
++                raise ValueError("ASCEND_RT_VISIBLE_DEVICES must list npu-count distinct nonnegative device IDs")
++        if isinstance(self.port, bool) or not isinstance(self.port, int) or not 1 <= self.port <= 65535:
++            raise ValueError("server-port must be in [1, 65535]")
++        memory = getattr(self.args, "gpu_memory_utilization", 0.8)
++        if not 0 < memory <= 1 or not 0 < self.start_timeout < float("inf"):
++            raise ValueError("gpu-memory-utilization must be in (0, 1] and server-start-timeout must be finite and positive")
++        # Reject a foreign listener before inspecting or launching vLLM. The
++        # port is never used as a process-ownership identifier during cleanup.
++        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
++            # A previous owned HTTP service may leave connections in TIME_WAIT;
++            # an active listener still prevents this bind on Linux.
++            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
++            try:
++                probe.bind(("127.0.0.1", self.port))
++            except OSError as exc:
++                raise RuntimeError(f"Cannot bind {self.url}; refusing to attach to an existing service") from exc
++
++    def _command(self):
++        executable = shutil.which("vllm")
++        if executable is None:
++            raise RuntimeError("Cannot find vllm in PATH; run this entry point inside the prepared vLLM environment")
++        try:
++            version = importlib.metadata.version("vllm")
++        except importlib.metadata.PackageNotFoundError as exc:
++            raise RuntimeError("Cannot identify the installed vLLM distribution") from exc
++        match = re.match(r"(\d+)\.(\d+)\.(\d+)", version)
++        if not match or tuple(map(int, match.groups())) < (0, 22, 0):
++            raise RuntimeError(f"Require vLLM >=0.22.0 for the native base64 NPY HTTP interface; found {version}")
++        # This check establishes interface availability, not correct token/row
++        # restoration in a particular vllm-ascend version or parallel layout.
++        result = subprocess.run(
++            [executable, "serve", "--help=all"], stdout=subprocess.PIPE,
++            stderr=subprocess.STDOUT, text=True, timeout=60, check=True,
++        )
++        flags = ["--enable-prefix-caching"]
++        if self.args.capture_routed_experts:
++            flags.append("--enable-return-routed-experts")
++        missing = [flag for flag in flags if flag not in result.stdout]
++        if missing:
++            raise RuntimeError(f"Installed vLLM does not expose the required flags: {', '.join(missing)}")
++        print(f"vllm={version}", flush=True)
++        command = [
++            executable, "serve", self.model_path,
++            "--host", "127.0.0.1", "--port", str(self.port),
++            "--served-model-name", self.args.served_model_name,
++            "--tensor-parallel-size", str(getattr(self.args, "tensor_parallel_size", 2)),
++            "--data-parallel-size", str(getattr(self.args, "data_parallel_size", 8)),
++            "--pipeline-parallel-size", str(getattr(self.args, "pipeline_parallel_size", 1)),
++            "--enable-expert-parallel", "--dtype", "bfloat16",
++            "--load-format", "safetensors", "--trust-remote-code",
++            "--enforce-eager", "--enable-prefix-caching",
++            "--max-model-len", str(getattr(self.args, "max_model_len", 1024)),
++            "--max-num-batched-tokens", str(getattr(self.args, "max_num_batched_tokens", 1024)),
++            "--max-num-seqs", str(getattr(self.args, "max_num_seqs", 48)),
++            "--gpu-memory-utilization", str(getattr(self.args, "gpu_memory_utilization", 0.8)),
++            "--seed", str(self.args.seed),
++        ]
++        if self.args.capture_routed_experts:
++            command.append("--enable-return-routed-experts")
++        return command
++
++    @staticmethod
++    def _handle_signal(signum, _frame):
++        # Raising unwinds both generation and startup into the owned cleanup.
++        raise SystemExit(128 + signum)
++
++    def _wait_ready(self):
++        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
++        deadline = time.monotonic() + self.start_timeout
++        while True:
++            code = self.process.poll()
++            if code is not None:
++                raise RuntimeError(f"vLLM exited before readiness (exit={code}); inspect {self.log_path}")
++            remaining = deadline - time.monotonic()
++            if remaining <= 0:
++                raise TimeoutError(f"vLLM readiness timeout; inspect {self.log_path}")
++            try:
++                with opener.open(f"{self.url}/health", timeout=min(2.0, remaining)) as response:
++                    healthy = response.status == 200
++            except (urllib.error.URLError, OSError):
++                healthy = False
++            if healthy:
++                if self.process.poll() is not None:
++                    raise RuntimeError(f"vLLM exited during readiness; inspect {self.log_path}")
++                print(f"vLLM ready at {self.url} (owned process group {self.process.pid})", flush=True)
++                return
++            time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
++
++    def _group_alive(self):
++        if self.process is None:
++            return False
++        self.process.poll()  # Reap an exited leader before checking its group.
++        try:
++            os.killpg(self.process.pid, 0)
++        except ProcessLookupError:
++            return False
++        return True
++
++    def stop(self):
++        if self.process is None:
++            return
++        try:
++            if self._group_alive():
++                try:
++                    os.killpg(self.process.pid, signal.SIGTERM)
++                except ProcessLookupError:
++                    pass
++                deadline = time.monotonic() + self.stop_timeout
++                while self._group_alive() and time.monotonic() < deadline:
++                    time.sleep(0.1)
++                if self._group_alive():
++                    try:
++                        os.killpg(self.process.pid, signal.SIGKILL)
++                    except ProcessLookupError:
++                        pass
++            self.process.wait()
++        finally:
++            self.process = None
++
++    def _cleanup(self):
++        # A second Ctrl-C/TERM must not interrupt process-group cleanup.
++        for signum in self.previous_handlers:
++            signal.signal(signum, signal.SIG_IGN)
++        try:
++            self.stop()
++        finally:
++            if self.log_file is not None:
++                self.log_file.close()
++                self.log_file = None
++            for signum, handler in self.previous_handlers.items():
++                signal.signal(signum, handler)
++            self.previous_handlers.clear()
++
++    def __enter__(self):
++        self._validate()
++        command = self._command()
++        try:
++            self.log_path.parent.mkdir(parents=True, exist_ok=True)
++            self.log_file = self.log_path.open("ab")
++            for signum in (signal.SIGINT, signal.SIGTERM):
++                self.previous_handlers[signum] = signal.getsignal(signum)
++                signal.signal(signum, self._handle_signal)
++            print(f"Starting: {shlex.join(command)}\nServer log: {self.log_path}", flush=True)
++            self.process = subprocess.Popen(
++                command, stdout=self.log_file, stderr=subprocess.STDOUT, start_new_session=True,
++            )
++            self._wait_ready()
++            return self.url
++        except BaseException:
++            self._cleanup()
++            raise
++
++    def __exit__(self, *_):
++        self._cleanup()
++
++
++@contextmanager
++def generation_server(args, model_path):
++    """External services remain independently owned, including on failures."""
++    server_url = getattr(args, "server_url", None)
++    if server_url:
++        if not server_url.startswith(("http://", "https://")):
++            raise ValueError("server-url must begin with http:// or https://")
++        yield server_url
++    else:
++        with LocalVllmService(args, model_path) as server_url:
++            yield server_url
+ 
+ 
+ def to_jsonable(value):
+@@ -660,14 +888,17 @@
+             print(f"Nothing to generate. Results: {output_path}", flush=True)
+             return
+ 
+-        asyncio.run(generate_sequential(
+-            [args.server_url], model_path, sampling_params, pending, checkpoint,
+-            args.prompt_key, dataset_sha256=dataset_sha256,
+-            served_model_name=args.served_model_name,
+-            capture_routed_experts=args.capture_routed_experts,
+-            routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
+-            experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
+-        ))
++        # No service is launched until dataset/checkpoint validation succeeds
++        # and there is pending work. External mode never owns a service.
++        with generation_server(args, model_path) as server_url:
++            asyncio.run(generate_sequential(
++                [server_url], model_path, sampling_params, pending, checkpoint,
++                args.prompt_key, dataset_sha256=dataset_sha256,
++                served_model_name=args.served_model_name,
++                capture_routed_experts=args.capture_routed_experts,
++                routes_dir=args.routes_dir, layers=args.layers, experts=args.experts,
++                experts_per_token=args.experts_per_token, hash_layers=args.hash_layers,
++            ))
+     print(f"Generation complete. Results: {output_path}", flush=True)
+ 
+ 
+@@ -682,12 +913,23 @@
+     return str(directory)
+ 
+ 
+-def cli():
++def build_parser():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--dataset", action="append", required=True, help="Full input Parquet; repeat to concatenate")
+     parser.add_argument("--model", required=True, help="Local model path recorded for resume validation")
+-    parser.add_argument("--server-url", default="http://127.0.0.1:8000")
++    parser.add_argument("--server-url", help="Use an existing HTTP service instead of starting an owned local service")
+     parser.add_argument("--served-model-name", default="pruning-model")
++    parser.add_argument("--npu-count", type=int, default=16)
++    parser.add_argument("--tensor-parallel-size", type=int, default=2)
++    parser.add_argument("--data-parallel-size", type=int, default=8)
++    parser.add_argument("--pipeline-parallel-size", type=int, default=1)
++    parser.add_argument("--server-port", type=int, default=8000)
++    parser.add_argument("--server-log", help="vLLM log; default: timestamped file beside --output (explicit path appends)")
++    parser.add_argument("--server-start-timeout", type=float, default=1800)
++    parser.add_argument("--max-model-len", type=int, default=1024)
++    parser.add_argument("--max-num-batched-tokens", type=int, default=1024)
++    parser.add_argument("--max-num-seqs", type=int, default=48)
++    parser.add_argument("--gpu-memory-utilization", type=float, default=0.8)
+     parser.add_argument("--output", required=True, help="Incrementally committed JSONL checkpoint")
+     parser.add_argument("--selection", default="null", help="Python slice or position list in the complete dataset")
+     parser.add_argument("--resume-path", help="Import an existing checkpoint, including its absolute artifact references")
+@@ -702,8 +944,13 @@
+     parser.add_argument("--experts", type=int, default=256)
+     parser.add_argument("--experts-per-token", type=int, default=6)
+     parser.add_argument("--hash-layers", type=int, default=3)
++    return parser
++
++
++def cli():
++    parser = build_parser()
+     args = parser.parse_args()
+-    if not args.server_url.startswith(("http://", "https://")):
++    if args.server_url and not args.server_url.startswith(("http://", "https://")):
+         parser.error("--server-url must begin with http:// or https://")
+     if args.capture_routed_experts and not args.routes_dir:
+         parser.error("--routes-dir is required with --capture-routed-experts")
+--- a/script/_vllm_service.sh
++++ /dev/null
+@@ -1,82 +0,0 @@
+-#!/usr/bin/env bash
+-# Sourced by stages 02 and 04; never attach to or stop an existing service.
+-
+-stop_vllm_service() {
+-  local service_pid="${_VLLM_SERVICE_PID:-}"
+-  [[ -n "$service_pid" ]] || return 0
+-  _VLLM_SERVICE_PID=
+-  if kill -0 -- "-$service_pid" 2>/dev/null; then
+-    kill -TERM -- "-$service_pid" 2>/dev/null || true
+-    for ((attempt = 0; attempt < 30; attempt++)); do
+-      kill -0 -- "-$service_pid" 2>/dev/null || break
+-      sleep 1
+-    done
+-    if kill -0 -- "-$service_pid" 2>/dev/null; then
+-      kill -KILL -- "-$service_pid" 2>/dev/null || true
+-    fi
+-  fi
+-  wait "$service_pid" 2>/dev/null || true
+-}
+-
+-start_vllm_service() {
+-  local model_path="$1" capture_routes="$2" service_log="$3"
+-  local topology=$((TP_SIZE * DP_SIZE * PP_SIZE))
+-  [[ "$PP_SIZE" == 1 && "$NPU_COUNT" -gt 0 && "$NPU_COUNT" -eq "$topology" ]] || {
+-    echo 'Require PP_SIZE=1 and NPU_COUNT=TP_SIZE*DP_SIZE*PP_SIZE.' >&2
+-    return 2
+-  }
+-  local visible="${ASCEND_RT_VISIBLE_DEVICES//[^,]/}"
+-  [[ "$NPU_COUNT" -eq "$((${#visible} + 1))" ]] || {
+-    echo 'ASCEND_RT_VISIBLE_DEVICES count differs from NPU_COUNT.' >&2
+-    return 2
+-  }
+-  command -v vllm >/dev/null
+-  command -v setsid >/dev/null
+-  command -v curl >/dev/null
+-  python3 -c 'import importlib.metadata,re; v=importlib.metadata.version("vllm"); m=re.match(r"(\d+)\.(\d+)\.(\d+)",v); assert m and tuple(map(int,m.groups())) >= (0,22,0), "Need vLLM >=0.22.0 for base64 NPY HTTP routed_experts; found "+v; print("vllm="+v)'
+-  local service_help
+-  service_help="$(vllm serve --help=all)"
+-  [[ "$service_help" == *--enable-return-routed-experts* && "$service_help" == *--enable-prefix-caching* ]] || {
+-    echo 'Installed vLLM does not expose the required native route/prefix-cache flags.' >&2
+-    return 2
+-  }
+-  python3 -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.close()' "$VLLM_PORT"
+-  export SERVER_URL="http://127.0.0.1:$VLLM_PORT"
+-  local -a service_args=(
+-    serve "$model_path" --host 127.0.0.1 --port "$VLLM_PORT"
+-    --served-model-name "$SERVED_MODEL_NAME"
+-    --tensor-parallel-size "$TP_SIZE" --data-parallel-size "$DP_SIZE"
+-    --pipeline-parallel-size "$PP_SIZE" --enable-expert-parallel
+-    --dtype bfloat16 --load-format safetensors --trust-remote-code
+-    --enforce-eager --enable-prefix-caching
+-    --max-model-len "$MAX_MODEL_LEN" --max-num-seqs "$MAX_NUM_SEQS"
+-    --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS"
+-    --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" --seed "$SEED"
+-  )
+-  if [[ "$capture_routes" == true ]]; then
+-    service_args+=(--enable-return-routed-experts)
+-  fi
+-  mkdir -p "$(dirname -- "$service_log")"
+-  printf 'Starting:'
+-  printf ' %q' vllm "${service_args[@]}"
+-  printf '\nServer log: %s\n' "$service_log"
+-  setsid vllm "${service_args[@]}" >"$service_log" 2>&1 &
+-  _VLLM_SERVICE_PID=$!
+-  trap 'stop_vllm_service' EXIT
+-  trap 'exit 130' INT
+-  trap 'exit 143' TERM
+-  local deadline=$((SECONDS + SERVER_START_TIMEOUT))
+-  until curl --noproxy '*' --silent --fail --max-time 2 "$SERVER_URL/health" >/dev/null; do
+-    if ! kill -0 "$_VLLM_SERVICE_PID" 2>/dev/null; then
+-      echo "vLLM exited before readiness; inspect $service_log" >&2
+-      return 1
+-    fi
+-    if (( SECONDS >= deadline )); then
+-      echo "vLLM readiness timeout; inspect $service_log" >&2
+-      return 1
+-    fi
+-    sleep 1
+-  done
+-  kill -0 "$_VLLM_SERVICE_PID"
+-  printf 'vLLM ready at %s (owned process group %s)\n' "$SERVER_URL" "$_VLLM_SERVICE_PID"
+-}
+--- a/tests/test_vllm_service.sh
++++ /dev/null
+@@ -1,189 +0,0 @@
+-#!/usr/bin/env bash
+-# CPU-only integration tests: mocked vLLM/help/health, real sessions and sockets.
+-set -euo pipefail
+-
+-SERVICE_FILE="${1:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../script" && pwd)/_vllm_service.sh}"
+-REAL_PYTHON="$(command -v python3)"
+-command -v setsid >/dev/null
+-test -f "$SERVICE_FILE"
+-TEST_STATE="$(mktemp -d "${TMPDIR:-/tmp}/model-pruning-service.XXXXXXXX")"
+-export SERVICE_FILE REAL_PYTHON TEST_STATE
+-sentinel_pid=
+-listener_pid=
+-
+-cleanup() {
+-  local owned_pid
+-  for owned_pid in "$listener_pid" "$sentinel_pid"; do
+-    [[ -n "$owned_pid" ]] || continue
+-    kill -TERM -- "-$owned_pid" 2>/dev/null || true
+-    wait "$owned_pid" 2>/dev/null || true
+-  done
+-  rm -rf -- "$TEST_STATE"
+-}
+-trap cleanup EXIT
+-mkdir -p "$TEST_STATE/bin"
+-
+-cat >"$TEST_STATE/bin/python3" <<'MOCK'
+-#!/usr/bin/env bash
+-set -euo pipefail
+-if [[ "${2:-}" == *importlib.metadata* ]]; then
+-  [[ "${MOCK_SCENARIO:-}" != version-failure ]] || exit 6
+-  printf 'vllm=0.22.0\n'
+-else
+-  exec "$REAL_PYTHON" "$@"
+-fi
+-MOCK
+-
+-cat >"$TEST_STATE/bin/vllm" <<'MOCK'
+-#!/usr/bin/env bash
+-set -euo pipefail
+-if [[ "${2:-}" == --help=all ]]; then
+-  if [[ "${MOCK_SCENARIO:-}" == help-failure ]]; then
+-    printf '%s\n' '--enable-prefix-caching'
+-  else
+-    printf '%s\n' '--enable-return-routed-experts --enable-prefix-caching'
+-  fi
+-  exit 0
+-fi
+-exec "$REAL_PYTHON" "$TEST_STATE/mock_server.py" "$@"
+-MOCK
+-
+-cat >"$TEST_STATE/bin/curl" <<'MOCK'
+-#!/usr/bin/env bash
+-set -euo pipefail
+-[[ "${MOCK_SCENARIO:-}" != timeout && "${MOCK_SCENARIO:-}" != early-exit ]] || exit 22
+-[[ -f "$CASE_DIR/server.ready" ]]
+-MOCK
+-
+-cat >"$TEST_STATE/mock_server.py" <<'MOCK'
+-import json
+-import os
+-from pathlib import Path
+-import signal
+-import subprocess
+-import sys
+-import time
+-
+-root = Path(os.environ["CASE_DIR"])
+-(root / "server.pid").write_text(str(os.getpid()))
+-(root / "server.args.json").write_text(json.dumps(sys.argv[1:]))
+-if os.environ.get("MOCK_SCENARIO") == "early-exit":
+-    raise SystemExit(7)
+-child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"])
+-(root / "child.pid").write_text(str(child.pid))
+-
+-def stop(*_):
+-    child.terminate()
+-    try:
+-        child.wait(timeout=5)
+-    except subprocess.TimeoutExpired:
+-        child.kill()
+-        child.wait()
+-    raise SystemExit(0)
+-
+-signal.signal(signal.SIGTERM, stop)
+-signal.signal(signal.SIGINT, stop)
+-(root / "server.ready").touch()
+-while True:
+-    time.sleep(1)
+-MOCK
+-
+-cat >"$TEST_STATE/driver.sh" <<'DRIVER'
+-#!/usr/bin/env bash
+-set -euo pipefail
+-source "$SERVICE_FILE"
+-start_vllm_service '/fake/model with spaces' "$CAPTURE_ROUTES" "$CASE_DIR/service.log"
+-if [[ "$MOCK_SCENARIO" == client-failure ]]; then
+-  exit 23
+-fi
+-stop_vllm_service
+-stop_vllm_service
+-DRIVER
+-chmod +x "$TEST_STATE/bin/"*
+-export PATH="$TEST_STATE/bin:$PATH"
+-export NPU_COUNT=16 TP_SIZE=2 DP_SIZE=8 PP_SIZE=1
+-export ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+-export MAX_MODEL_LEN=1024 MAX_NUM_SEQS=48 MAX_NUM_BATCHED_TOKENS=1024
+-export GPU_MEMORY_UTILIZATION=0.8 SEED=0 SERVER_START_TIMEOUT=2
+-export SERVED_MODEL_NAME=mock-pruning-model
+-
+-# This unrelated process group is still owned by the test, but never by service.
+-setsid "$REAL_PYTHON" -c 'import time; time.sleep(300)' &
+-sentinel_pid=$!
+-
+-free_port() {
+-  "$REAL_PYTHON" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'
+-}
+-
+-assert_gone() {
+-  local pidfile="$1" owned_pid
+-  [[ -f "$pidfile" ]] || return 0
+-  owned_pid="$(cat -- "$pidfile")"
+-  if kill -0 "$owned_pid" 2>/dev/null; then
+-    printf 'FAIL: owned process %s is still alive (%s)\n' "$owned_pid" "$pidfile" >&2
+-    return 1
+-  fi
+-}
+-
+-run_case() {
+-  local name="$1" expected_status="$2" capture="$3" actual_status
+-  export MOCK_SCENARIO="$name" CAPTURE_ROUTES="$capture"
+-  export CASE_DIR="$TEST_STATE/$name"
+-  mkdir -p "$CASE_DIR"
+-  export VLLM_PORT="$(free_port)"
+-  if [[ "$name" == occupied-port ]]; then
+-    setsid "$REAL_PYTHON" -c 'import pathlib,socket,sys,time; s=socket.socket(); s.bind(("127.0.0.1",int(sys.argv[1]))); s.listen(); pathlib.Path(sys.argv[2]).touch(); time.sleep(300)' "$VLLM_PORT" "$CASE_DIR/listener.ready" &
+-    listener_pid=$!
+-    for ((attempt=0; attempt<100; attempt++)); do
+-      [[ -f "$CASE_DIR/listener.ready" ]] && break
+-      sleep 0.05
+-    done
+-    test -f "$CASE_DIR/listener.ready"
+-  fi
+-  set +e
+-  bash "$TEST_STATE/driver.sh" >"$CASE_DIR/driver.log" 2>&1
+-  actual_status=$?
+-  set -e
+-  if [[ "$actual_status" != "$expected_status" ]]; then
+-    cat "$CASE_DIR/driver.log" >&2
+-    printf 'FAIL: %s returned %s, expected %s\n' "$name" "$actual_status" "$expected_status" >&2
+-    return 1
+-  fi
+-  assert_gone "$CASE_DIR/server.pid"
+-  assert_gone "$CASE_DIR/child.pid"
+-  kill -0 "$sentinel_pid"
+-  if [[ "$name" == occupied-port ]]; then
+-    test ! -f "$CASE_DIR/server.pid"
+-    kill -0 "$listener_pid"
+-    kill -TERM -- "-$listener_pid"
+-    wait "$listener_pid" 2>/dev/null || true
+-    listener_pid=
+-  fi
+-  if [[ -f "$CASE_DIR/server.args.json" ]]; then
+-    "$REAL_PYTHON" - "$CASE_DIR/server.args.json" "$capture" <<'VERIFY'
+-import json
+-from pathlib import Path
+-import sys
+-args = json.loads(Path(sys.argv[1]).read_text())
+-assert args[:2] == ["serve", "/fake/model with spaces"], args
+-assert ("--enable-return-routed-experts" in args) == (sys.argv[2] == "true"), args
+-assert "--enable-prefix-caching" in args
+-assert "--enable-expert-parallel" in args
+-assert args[args.index("--tensor-parallel-size") + 1] == "2"
+-assert args[args.index("--data-parallel-size") + 1] == "8"
+-assert args[args.index("--pipeline-parallel-size") + 1] == "1"
+-assert args[args.index("--host") + 1] == "127.0.0.1"
+-VERIFY
+-  fi
+-  printf 'PASS %s (status=%s, foreign group preserved)\n' "$name" "$actual_status"
+-}
+-
+-run_case success-capture 0 true
+-run_case success-test 0 false
+-run_case early-exit 1 true
+-run_case timeout 1 true
+-run_case occupied-port 1 true
+-run_case client-failure 23 true
+-run_case version-failure 6 true
+-run_case help-failure 2 true
+-printf 'PASS 8 CPU-only service lifecycle cases; no models or NPUs used.\n'

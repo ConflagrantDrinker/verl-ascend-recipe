@@ -1,0 +1,27 @@
+{
+  "target": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/util",
+  "backup": "/mnt/share/m00955517/workspaces/dsv4f_sfb/project/verl-ascend-recipe/small_for_large/util/.backups/gsm8k_incremental_20261224T015506Z_1798077306232718490",
+  "original_sha256": {
+    "gsm8k.py": "b67a4b58eb97a1a8c5f4157072296798668af13d2db0958b921cfff1f4938975"
+  },
+  "deployed_files": [
+    "README_incremental_generation.md",
+    "gsm8k.py",
+    "main_eval.py",
+    "main_generation_server.py",
+    "patches/gsm8k_v0.10.0.patch",
+    "patches/incremental_generation_v0.10.0.patch",
+    "patches/main_eval_v0.10.0.patch",
+    "patches/main_generation_server_v0.10.0.patch",
+    "test_incremental_eval.py",
+    "test_incremental_generation.py",
+    "upstream_v0.10.0/gsm8k.py",
+    "upstream_v0.10.0/main_eval.py",
+    "upstream_v0.10.0/main_generation_server.py",
+    "artifact_manifest.json",
+    "verification.log",
+    "verification_summary.json"
+  ],
+  "hash_verification": "passed",
+  "real_model_inference_tested": false
+}

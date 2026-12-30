@@ -1,0 +1,1391 @@
+diff --git a/README_gsm8k_single_node.md b/README_gsm8k_single_node.md
+--- a/README_gsm8k_single_node.md
++++ b/README_gsm8k_single_node.md
+@@ -38,7 +38,7 @@
+ 
+ 该 vllm-ascend 已包含[官方内置路由采集 patch](https://github.com/vllm-project/vllm-ascend/blob/7ca06f1da8f95e3870e9b6d26e6218c000894e66/vllm_ascend/patch/worker/patch_routed_experts_capture.py)，处理部分 DP/TP/SP 布局，但没有后续 row-restorer 对 MC2/SP 每个 shard 内 padding、ALLGATHER 保留各 DP 的 SP padding 等布局的全部修复。不能将它视为完全未修复，也不能视为与后续 0.35 实现等价。**本流程已在该镜像上完成小规模 NPU 生成与路由文件完整性检查，尚未验证 token 与路由行的对齐，也未验证全量裁剪质量；接口存在、服务启动和数组 shape 合法，均不足以证明专家 ID 与 token 对齐正确。**
+ 
+-采集不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或 `TOPK_SAVE_PATH`。模型运行仍需独立满足：支持前三层 256、后四十层 n 专家的异构布局，正确加载 `gate.bias` 到 `e_score_correction_bias`。这些属于模型适配；[bias 参考补丁](patches/deepseek_v4_gate_bias_reference.patch)不是采集补丁，也不会由脚本自动应用。
++采集不需要 `vllm-ascend_013.patch`、`capture_patch.py` 或 `TOPK_SAVE_PATH`。参考镜像的模型实现尚不读取 `num_experts_per_layer`，直接加载裁剪产物会把前三个 hash 层也按 n 个专家创建，出现 `KeyError: model.layers.0.mlp.experts.100.gate_proj.weight`。`04` 会在启动服务前调用 [后端适配工具](util/patch_vllm_ascend030.py)，按层创建 gate、hash router 和专家，并按层生成权重映射。这是模型加载补丁，和原生路由采集独立；当前镜像已正确映射 `gate.bias`，无需再应用旧 [bias 参考补丁](patches/deepseek_v4_gate_bias_reference.patch)。
+ 
+ ### 1.2 目录与模型
+ 
+@@ -228,6 +228,10 @@
+ 
+ ## 4. 裁剪模型测试与结果总结
+ 
++`04` 先检查模型产物，再为已核对 SHA256 的 0.30 模型源码应用 [异构专家补丁](patches/vllm_ascend030_heterogeneous_experts.patch)。首次应用会保留原始源码备份，重复运行只校验已安装状态；未知源码会直接停止，不强行修改。适配保持前三层 256、其余层 Top n 的权重布局，不必重新裁剪。要求每层专家数能被 EP（本例 TP×DP=16）整除，且使用 PP1、普通解码，不启用 EPLB、冗余专家或共享专家混放；MTP 推测解码尚不支持。
++
++已在 130 的参考镜像容器中完成 Top16 的 16 NPU、TP2/DP8/EP16/PP1 单题验证：全部 16 个 worker 的 43 层专家布局正确，权重加载、服务就绪、真实生成、结果完整性检查及评分均完成，脚本退出码为 0。测试仅选取原始 ID 0，该题得分 0/1；这不是完整 GSM8K 准确率，也不验证并发 1024 的吞吐。源码 SHA256、配置、日志和结果路径见 [验收记录](loader_validation130_20261226.json)。124 本机、全量测试及路由行与 token 对齐仍未验收。
++
+ ```bash
+ # 默认使用完整 test 数据进行测试。
+ TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+diff --git a/script/04_test_pruned.sh b/script/04_test_pruned.sh
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -34,6 +34,9 @@
+ test -f "$DATA_DIR/test.parquet"
+ python3 "$UTIL_DIR/check_pruning_artifacts.py" model \
+   --model "$OUTPUT_MODEL" --top-k "$TOP_N"
++python3 "$UTIL_DIR/patch_vllm_ascend030.py" \
++  --model "$OUTPUT_MODEL" --ep-size "$((TP_SIZE * DP_SIZE))" \
++  --pipeline-parallel-size "$PP_SIZE"
+ stamp="$(date -u +%Y%m%dT%H%M%S_%N)"
+ 
+ # Select against the complete test file; preserve its IDs and full-file SHA256.
+diff --git a/script/README_scripts_zh.md b/script/README_scripts_zh.md
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -199,11 +199,9 @@
+ 
+ ## 04_test_pruned.sh
+ 
+-本阶段先检查裁剪模型，再由 main_generation_server.py 校验所选测试数据、按需启动裁剪模型服务并逐题测试。没有 --capture-routed-experts，因此托管服务不开启路由返回；生成完成并清理服务后离线评测。
+-
+-客户端默认维持最多 `1024` 个在途 HTTP 请求，可设置 `REQUEST_CONCURRENCY=1` 恢复严格串行。请求按选中原始 ID 的顺序发起，完成后由单个写入者按完成顺序提交；原始 ID 与按已提交 ID 续跑的规则不变。此窗口与 `MAX_NUM_SEQS=48` 的引擎序列上限及 DP8 的推理组数不同，实际吞吐需测量。
+-
+-| 行号 | 原始行 | 说明 |
++本阶段先检查裁剪模型，再用 patch_vllm_ascend030.py 为已知镜像适配每层专家数；该工具校验源码 SHA256 并保留原文件备份。随后 main_generation_server.py 校验所选测试数据、按需启动裁剪模型服务并逐题测试。没有 --capture-routed-experts，因此服务不开启路由返回；生成完成并清理服务后离线评测。
++
++| 行号 | 指令 | 说明 |
+ | --- | --- | --- |
+ | 1 | <code>#!/usr/bin/env bash</code> | 直接执行时通过 PATH 寻找 Bash；显式 bash 调用时由该解释器执行。 |
+ | 2 | <code>set -euo pipefail</code> | 开启严格错误处理和管道失败传播，避免 tee 掩盖 Python 错误。 |
+@@ -238,34 +236,37 @@
+ | 34 | <code>test -f &quot;$DATA_DIR/test.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+ | 35 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; model &#92;</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
+ | 36 | <code>  --model &quot;$OUTPUT_MODEL&quot; --top-k &quot;$TOP_N&quot;</code> | 指定待检查的裁剪模型目录及预期学习型层专家数。此处只校验模型产物，不启动服务。 |
+-| 37 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 39 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
+-| 40 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
+-| 41 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 42 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
+-| 43 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 44 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+-| 45 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 46 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按选中原始 ID 顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
+-| 47 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+-| 48 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 49 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+-| 50 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+-| 51 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+-| 52 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+-| 53 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot; &#92;</code> | 传入 vLLM 引擎并发序列上限，默认 48；客户端 HTTP 窗口默认 1024，服务端仍按自身调度预算执行。 |
+-| 54 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot; &#92;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，04 默认传入 1024。按选择顺序发起、按完成顺序逐题保存，记录中的原始 ID 保持不变。 |
+-| 55 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+-| 56 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
+-| 57 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 58 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
+-| 59 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+-| 60 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 62 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+-| 63 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+-| 64 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+-| 65 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 66 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 67 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 68 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 69 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 37 | <code>python3 &quot;$UTIL_DIR/patch_vllm_ascend030.py&quot; &#92;</code> | 在启动 vLLM 前检查并适配已知 0.30 镜像的异构专家加载；首次修改备份原库文件，已安装时只校验，未知源码停止。 |
++| 38 | <code>  --model &quot;$OUTPUT_MODEL&quot; --ep-size &quot;$((TP_SIZE * DP_SIZE))&quot; &#92;</code> | 读取裁剪模型的每层专家数，校验每层专家数都能被本次 EP 大小整除；默认 EP 为 TP2×DP8=16。 |
++| 39 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot;</code> | 传入实际 PP 配置，当前异构加载适配仅允许 PP1；不修改模型权重或数据。 |
++| 40 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 42 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
++| 43 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
++| 44 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 45 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
++| 46 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 47 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 48 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 49 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按选中原始 ID 顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
++| 50 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 51 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 52 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 53 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 54 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 55 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 56 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot; &#92;</code> | 传入 vLLM 引擎并发序列上限，默认 48；客户端 HTTP 窗口默认 1024，服务端仍按自身调度预算执行。 |
++| 57 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot; &#92;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，04 默认传入 1024。按选择顺序发起、按完成顺序逐题保存，记录中的原始 ID 保持不变。 |
++| 58 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 59 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
++| 60 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 61 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
++| 62 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
++| 63 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 65 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
++| 66 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
++| 67 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
++| 68 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 69 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 70 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 71 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 72 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+diff --git a/patches/README_zh.md b/patches/README_zh.md
+--- a/patches/README_zh.md
++++ b/patches/README_zh.md
+@@ -1,6 +1,6 @@
+ # 补丁用途与适用基线
+ 
+-当前专家采集流程由 `util/main_generation_server.py` 启动 `vllm serve --enable-return-routed-experts`，等待服务就绪后通过 HTTP 响应取得 `choices[0].routed_experts`，再按原始样例 ID 保存响应、汇总频次并裁剪。运行入口直接使用项目 `util/` 下的 Python 文件，脚本不会自动修改已安装的 vLLM、vLLM-Ascend 或 verl。
++当前专家采集流程由 `util/main_generation_server.py` 启动 `vllm serve --enable-return-routed-experts`，等待服务就绪后通过 HTTP 响应取得 `choices[0].routed_experts`，再按原始样例 ID 保存响应、汇总频次并裁剪。采集入口直接使用项目 `util/` 下的 Python 文件，不自动修改已安装的库；裁剪模型测试入口 `04` 会应用下文的受控 vLLM-Ascend 模型加载适配。
+ 
+ 本方法不额外应用 `vllm-ascend_013.patch`、私有 `capture_patch.py` 或向模型前向过程插入保存 hook，也不使用 `TOPK_SAVE_PATH`。参考镜像中的 vLLM-Ascend `0.30.0.post3.dev16+g7ca06f1da` 自带官方 `vllm_ascend/patch/worker/patch_routed_experts_capture.py`，由库自身加载；“无需额外打采集补丁”不表示库内部没有 monkey patch。`vllm-ascend_013.patch` 和 `TOPK_SAVE_PATH` 属于写 rank TXT 的旧流程；私有 `capture_patch.py` 不能等同于官方原生支持。当前汇总程序不读取 TXT，也不把旧结果缺少的路由记录补成零。
+ 
+@@ -58,7 +58,7 @@
+ 
+ Python 自行启动和清理本地服务。数据及 checkpoint 校验失败，或没有待生成样例时，不启动服务。该补丁不会更改 vLLM 或 vLLM-Ascend 的路由实现。
+ 
+-`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
++`native_routed_experts_migration.patch` 保留首次改用原生 HTTP 路由采集时的历史快照；如需从该补丁的旧基线逐步复现当前版本，依次应用它、`generation_service_startup.patch`、`image030_runtime_alignment.patch`、`top16_rebuild_model.patch`、`full_test_default.patch`、`collection_v2_runner.patch`、`generation_progress.patch`、`collection_startup_timeout.patch`、`collection_concurrency.patch`，将 `02_collect_experts.sh` 的 `REQUEST_CONCURRENCY` 默认值设为 `1024`，再应用 `remove_server_url.patch`、`test_concurrency.patch`、`smoke_backend_fix.patch`。直接从官方 verl 固定提交复现生成与评分两个 Python 工具时，使用官方基线补丁即可。
+ 
+ ## 镜像 0.30 版本对齐补丁
+ 
+@@ -106,7 +106,18 @@
+ 
+ 当前文件已包含修改，无需重复应用；用于其他副本时先核对基线并执行 `git apply --check`。补丁适用性与脚本参数检查不代表裁剪模型已经成功启动或完成全量测试；并发 `1024` 的实际吞吐需按部署测量。本节说明本身未包含在补丁中。
+ 
++## 0.30 裁剪模型异构专家加载修复
++
++`vllm_ascend030_heterogeneous_experts.patch` 修改 vLLM-Ascend 的 `vllm_ascend/models/deepseek_v4/model.py`。参考镜像原实现仅使用全局 `n_routed_experts=16`，未读取 `num_experts_per_layer=[256]*3+[16]*40`，因此加载第 0 层专家 100 时出现 `KeyError`。补丁使用每层配置的副本构造 gate、hash router 与专家，并为权重加载和专家查询生成各层独立映射；没有 per-layer 配置的原模型保持原有路径。
++
++`04_test_pruned.sh` 会在启动服务前运行 `util/patch_vllm_ascend030.py`。工具只接受已核对的原始或已修复源码 SHA256，首次修改保留原文件备份，重复运行不重复修改，未知版本直接停止。它同时校验模型布局和 EP 整除条件；异构路径仅支持 PP1、普通解码，拒绝 EPLB、冗余专家、共享专家混放和 MTP 推测解码。补丁不重写模型权重，不属于路由采集补丁，也不证明路由行与 token 对齐。
++
++`smoke_backend_fix.patch` 记录从测试并发补丁完成后的项目快照到上述修复的增量变化，包括安装器、后端源码补丁、04 调用、CPU 测试、说明文档和独立验收记录。当前项目已包含这些修改，无需再应用项目增量补丁。CPU 测试验证的是各层构造和权重映射等逻辑。
++
++此修复已在 130 同参考镜像的 16 NPU、TP2/DP8/EP16/PP1 配置下完成全部 worker 的加载及单题普通解码，结果已落盘并通过完整性检查，评分流程完成，脚本退出码为 0。该题得分 0/1；124 本机、完整 GSM8K 测试、路由对齐和并发 1024 吞吐仍未验收，详见 [独立验收记录](../loader_validation130_20261226.json)。
++
+ ## 保留的数据集准备补丁
++
+ 
+ | 补丁 | 历史修改 | 使用边界 |
+ | --- | --- | --- |
+diff --git a/util/README_zh.md b/util/README_zh.md
+--- a/util/README_zh.md
++++ b/util/README_zh.md
+@@ -1,6 +1,6 @@
+ # 模型裁剪 Python 工具：功能与使用方法
+ 
+-本说明对应当前目录的五个工具。采集方式为 `vllm serve --enable-return-routed-experts` 原生 HTTP 返回，流程为：数据检查 → 单次生成与请求级路由归档 → 结果和路由检查 → 答案评分 → 专家频次统计 → 权重裁剪 → 结构检查 → 真实模型测试。
++本说明对应当前目录的六个工具。采集方式为 `vllm serve --enable-return-routed-experts` 原生 HTTP 返回，流程为：数据检查 → 单次生成与请求级路由归档 → 结果和路由检查 → 答案评分 → 专家频次统计 → 权重裁剪 → 结构检查与后端适配 → 真实模型测试。
+ 
+ 不再读取 rank TXT，不依赖 `TOPK_SAVE_PATH`、recipe TXT 采集补丁或私有 `capture_patch.py`。生成器自行启动并管理本地 `vllm serve` 子进程，通过原生 HTTP 逐题推理，不使用 verl/Ray rollout；`main_eval.py` 保留 verl 的 Hydra 配置和评分接口。完整服务启动和阶段流程见 [上级 README](../README_zh.md)、[脚本说明](../script/README_scripts_zh.md)，数据身份和恢复细节见 [增量生成说明](README_incremental_generation.md)。
+ 
+@@ -11,6 +11,7 @@
+ | `main_eval.py` | 已完成回答 JSONL/Parquet | 逐题评分与汇总 |
+ | `merge_topk_logs.py` | 完整 Parquet、已提交 JSONL 及其 artifact | 每层 prefill/decode/total 频次及来源清单 |
+ | `rebuild_model.py` | BF16 原模型、原生频次与来源产物 | 每层保留 Top n 的模型及裁剪清单 |
++| `patch_vllm_ascend030.py` | 裁剪模型配置、实际 EP 规模、已知 0.30 后端源码 | 受控适配的模型源码及原文件备份 |
+ 
+ ## 运行前提与公共变量
+ 
+@@ -50,7 +51,7 @@
+ | 离线评测 | Hydra/OmegaConf、已安装 verl 及其 scorer；Parquet 输入还需 pandas |
+ | 权重重建 | PyTorch、safetensors；来源校验仍使用原生路由与频次工具 |
+ 
+-除 `main_eval.py` 使用 Hydra `key=value` 外，四个工具均使用 argparse `--option value`。可通过各工具 `--help` 查看完整参数。
++除 `main_eval.py` 使用 Hydra `key=value` 外，其他工具均使用 argparse `--option value`。可通过各工具 `--help` 查看完整参数。
+ 
+ ## 1 check_pruning_artifacts.py
+ 
+@@ -97,7 +98,7 @@
+ 
+ ### 功能与调用
+ 
+-生成器根据 `--model` 在内部启动本地 `vllm serve` 子进程，等待 HTTP `/health` 就绪后推理，并在返回前清理自身启动的服务进程组。`--request-concurrency` 控制有界 HTTP 请求窗口，Python CLI 默认 `1`，保持历史严格串行；配套 `02_collect_experts.sh` 通过 `REQUEST_CONCURRENCY` 传入默认值 `1024`，可设为 `1` 恢复严格串行。历史小规模实测采用并发 `32` 和本例 16 NPU、TP2/DP8 配置，证据范围限于当时配置；数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。当前默认并发 `1024` 的吞吐收益需按实际部署测量。脚本运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
++生成器根据 `--model` 在内部启动本地 `vllm serve` 子进程，等待 HTTP `/health` 就绪后推理，并在返回前清理自身启动的服务进程组。`--request-concurrency` 控制有界 HTTP 请求窗口，Python CLI 默认 `1`，保持历史严格串行；配套 `02_collect_experts.sh`、`04_test_pruned.sh` 均通过 `REQUEST_CONCURRENCY` 传入默认值 `1024`，可设为 `1` 恢复严格串行。历史小规模实测采用并发 `32` 和本例 16 NPU、TP2/DP8 配置，证据范围限于当时配置；数据见 `native_routed_experts_verification.json` 的 `collection_concurrency_update`。当前默认并发 `1024` 的吞吐收益需按实际部署测量。脚本运行后续检查、评分，不另外托管服务。生成器不读取 rollout 的 Hydra 配置。
+ 
+ ```bash
+ export VLLM_USE_V2_MODEL_RUNNER=1
+@@ -124,7 +125,7 @@
+ | `--output` | 必填 | 增量 JSONL，已有文件自动续跑 |
+ | `--selection` | `null` | 原始位置切片或列表 |
+ | `--resume-path` | 可选 | 导入既有结果及其绝对 artifact 引用 |
+-| `--request-concurrency` | `1`；`02` 默认值 `1024` | 最大在途 HTTP 请求数；大于 1 时按完成顺序逐题提交，`REQUEST_CONCURRENCY=1` 恢复脚本严格串行 |
++| `--request-concurrency` | `1`；`02`、`04` 默认值 `1024` | 最大在途 HTTP 请求数；大于 1 时按完成顺序逐题提交，`REQUEST_CONCURRENCY=1` 恢复脚本严格串行 |
+ | `--capture-routed-experts` | 默认关闭 | 保存原生路由，严格检查采集续跑 |
+ | `--routes-dir` | 采集时必填 | 原始 HTTP gzip JSON 归档目录 |
+ | `--temperature / --top-p` | `1.0 / 1.0` | 采样参数 |
+@@ -149,7 +150,7 @@
+ 
+ 每题固定 `n=1, stream=false`。请求按所选 ID 的顺序发起，最多保留 `--request-concurrency` 个请求或待提交响应；每保存一题再补充一个请求，HTTP session 与连接池在整次生成中复用。并发大于 1 时，由单个写入者按完成顺序先保存并验证路由，再追加 JSONL、`flush + fsync`，之后更新进度。默认并发为 1 时，保存当前题后才请求下一题。`--max-num-seqs` 是引擎调度上限，不能代替客户端请求并发。
+ 
+-请求、路由校验或持久化失败时停止补位，取消并等待所有自有在途任务；已成功提交的结果保留，未提交题目可在续跑中重做。并发设置不改变采样参数、输出或总长度上限。设置 seed 不保证不同批处理、并发、后端、拓扑和版本的逐位一致性，也不能据此证明底层专家行与 token 对齐。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`；`04` 未传并发参数，仍使用 CLI 默认 1。
++请求、路由校验或持久化失败时停止补位，取消并等待所有自有在途任务；已成功提交的结果保留，未提交题目可在续跑中重做。并发设置不改变采样参数、输出或总长度上限。设置 seed 不保证不同批处理、并发、后端、拓扑和版本的逐位一致性，也不能据此证明底层专家行与 token 对齐。普通答案测试无需 route 时，省略 `--capture-routed-experts` 和 `--routes-dir`；`04` 通过 `--request-concurrency "$REQUEST_CONCURRENCY"` 显式传入默认并发 `1024`，与 `MAX_NUM_SEQS=48` 的引擎序列上限、DP8 的服务端推理组数含义不同。
+ 
+ 服务就绪后自动显示 `Generating` 进度条，包含百分比、完成数/总数、耗时、预计剩余时间、处理速度和当前原始样例 ID。分母是本次排除 checkpoint 已完成记录后的 `pending` 数量，从 0 开始；回答、可选路由和 JSONL 保存成功后才计为完成，异常退出时进度条保留实际完成数。采集与普通答案生成共用，无需新增参数；模型加载和单题 token 生成不计入该进度。
+ 
+@@ -258,3 +259,21 @@
+ 失败可能留下部分产物，该目录不能视为完整模型；保留现场后换新空目录重做。manifest 完成并通过结构检查，只表示产物与结构门槛通过。应继续用 `04_test_pruned.sh` 部署裁剪模型，在 test 数据上生成评分，再按实际需求运行训练组件；高频与观测覆盖率不保证任务能力。
+ 
+ 裁剪前还要求每个学习型层实际观测到的不同专家数不少于 TOP_N；不足时应扩大采集范围，而不是用零频专家补齐。MTP 权重原样保留，但未校准其路由；当前产物面向普通解码，不能据此声称支持或通过了 MTP speculative 验证。
++
++## 6 patch_vllm_ascend030.py
++
++此工具为参考镜像中的已知 vLLM-Ascend 0.30 DeepSeek-V4 模型源码适配异构专家布局。Top16 产物的前三个 hash 层仍有 256 个专家，其余层为 16 个；原后端未读取 `num_experts_per_layer`，按全局 `n_routed_experts=16` 构造所有层，加载前三层的专家 100 等权重时会因专家映射不存在而出现 `KeyError`，随后表现为 vLLM 在 HTTP 就绪前退出。适配后按配置中的每层专家数构造相应模块。
++
++`04_test_pruned.sh` 在检查裁剪模型后、启动 vLLM 前调用此工具。手动使用时，先设置与待测服务一致的 `OUTPUT_MODEL`、`TP_SIZE`、`DP_SIZE`，再执行：
++
++```bash
++python3 "$UTIL_DIR/patch_vllm_ascend030.py" \
++  --model "$OUTPUT_MODEL" \
++  --ep-size "$((TP_SIZE * DP_SIZE))"
++```
++
++`--model` 指向裁剪模型目录，用于读取专家布局；`--ep-size` 是该服务实际使用的专家并行规模，本流程为 TP×DP，默认 TP2/DP8 对应 EP16。该参数与 HTTP 请求并发无关。
++
++工具只接受内置 SHA256 白名单所对应的原始 0.30 源码，修改前保存原文件备份；检测到已完成的适配时可重复执行，不叠加修改。未知源码拒绝修改。该工具会修改容器中安装的后端模型源码，需要相应文件写权限；它不修改裁剪权重、数据集或 checkpoint，也不负责原生路由采集。
++
++异构模型适配只覆盖未启用 EPLB、mix、MTP 的普通解码路径。源码校验或补丁应用成功只说明匹配了受支持的源码并完成适配，不能据此声称 NPU 已成功加载模型、完成全量 GSM8K 测试或验证了 token 与专家路由行对齐。仍需依据实际服务日志和生成、评分结果判断测试是否通过。
+diff --git a/util/patch_vllm_ascend030.py b/util/patch_vllm_ascend030.py
+new file mode 100644
+--- /dev/null
++++ b/util/patch_vllm_ascend030.py
+@@ -0,0 +1,178 @@
++#!/usr/bin/env python3
++"""Install the pinned DeepSeek-V4 heterogeneous-expert compatibility patch.
++
++This changes the container's model implementation, not checkpoint bytes or
++routed-expert capture. It requires the exact audited vllm-ascend 0.30 source.
++"""
++
++import argparse
++import hashlib
++import importlib.util
++import json
++import os
++import re
++import shutil
++import tempfile
++from pathlib import Path
++
++
++ORIGINAL_SHA256 = "7fdfedc44a328fde9913b281cca36b13f70c6777b9762857ed5ff07626a842cd"
++PATCHED_SHA256 = "5de2a1aa8fbc66fb788b54f075457110c806e6eab1ee99fb0ed7997c3aa6a328"
++PATCH_PATH = Path(__file__).resolve().parents[1] / "patches" / "vllm_ascend030_heterogeneous_experts.patch"
++HUNK = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
++
++
++def require(condition, message):
++    if not condition:
++        raise ValueError(message)
++
++
++def digest(data):
++    return hashlib.sha256(data).hexdigest()
++
++
++def apply_diff(source, patch, *, reverse=False):
++    """Apply this single-file unified diff using exact lines, without a shell."""
++    original = source.decode("utf-8").splitlines(keepends=True)
++    lines = patch.decode("utf-8").splitlines(keepends=True)
++    result, cursor, index, hunks = [], 0, 0, 0
++    while index < len(lines):
++        match = HUNK.match(lines[index])
++        if match is None:
++            index += 1
++            continue
++        old_start, old_count, new_start, new_count = (
++            int(value) if value is not None else 1 for value in match.groups()
++        )
++        start = (new_start if reverse else old_start) - 1
++        require(cursor <= start <= len(original), "Patch hunk position is invalid")
++        result.extend(original[cursor:start])
++        cursor, consumed, produced = start, 0, 0
++        index += 1
++        while index < len(lines) and lines[index][:1] in (" ", "+", "-"):
++            operation, value = lines[index][0], lines[index][1:]
++            if reverse:
++                operation = {"+": "-", "-": "+", " ": " "}[operation]
++            if operation in (" ", "-"):
++                require(cursor < len(original) and original[cursor] == value,
++                        "Patch context does not match the pinned source")
++                cursor += 1
++                consumed += 1
++            if operation in (" ", "+"):
++                result.append(value)
++                produced += 1
++            index += 1
++        require(consumed == (new_count if reverse else old_count)
++                and produced == (old_count if reverse else new_count),
++                "Patch hunk line counts are invalid")
++        hunks += 1
++    require(hunks > 0, "Compatibility patch contains no hunks")
++    result.extend(original[cursor:])
++    return "".join(result).encode("utf-8")
++
++
++def original_source(source_path):
++    """Return audited original bytes from either accepted installation state."""
++    data = Path(source_path).read_bytes()
++    actual = digest(data)
++    if actual == ORIGINAL_SHA256:
++        return data
++    require(actual == PATCHED_SHA256,
++            f"Unknown vllm-ascend model source SHA256: {actual}; refusing to modify it")
++    original = apply_diff(data, PATCH_PATH.read_bytes(), reverse=True)
++    require(digest(original) == ORIGINAL_SHA256, "Reverse patch SHA256 mismatch")
++    return original
++
++
++def validate_model(model, ep_size, pipeline_parallel_size=1):
++    require(isinstance(ep_size, int) and not isinstance(ep_size, bool) and ep_size > 0,
++            "--ep-size must be a positive integer")
++    require(pipeline_parallel_size == 1, "Pruned runtime requires PP1")
++    root = Path(model).expanduser().resolve()
++    config = json.loads((root / "config.json").read_text(encoding="utf-8"))
++    top_k = config.get("n_routed_experts")
++    require(isinstance(top_k, int) and not isinstance(top_k, bool) and 6 <= top_k <= 256,
++            "Model n_routed_experts must be an integer between 6 and 256")
++    require(config.get("num_hidden_layers") == 43 and config.get("num_hash_layers") == 3
++            and config.get("num_experts_per_tok") == 6,
++            "Only the audited DeepSeek-V4 43-layer, 3-hash-layer, top-6 layout is supported")
++    counts = config.get("num_experts_per_layer")
++    require(isinstance(counts, list)
++            and all(isinstance(n, int) and not isinstance(n, bool) for n in counts)
++            and counts == [256] * 3 + [top_k] * 40,
++            "Model must retain 256 experts in hash layers and TopN in learned layers")
++    require(all(count % ep_size == 0 for count in counts),
++            f"Every layer's expert count must divide evenly across EP={ep_size}")
++    require(not config.get("quantization_config"), "This compatibility path requires dequantized weights")
++    return {"model": str(root), "ep_size": ep_size, "num_experts_per_layer": counts}
++
++
++def discover_source():
++    # Find only the top-level package: do not import its GPU-dependent model.
++    specification = importlib.util.find_spec("vllm_ascend")
++    require(specification is not None and specification.submodule_search_locations,
++            "Cannot locate the installed vllm_ascend package; run this inside the target container")
++    locations = list(specification.submodule_search_locations)
++    require(len(locations) == 1, "Ambiguous vllm_ascend package locations")
++    return Path(locations[0]) / "models" / "deepseek_v4" / "model.py"
++
++
++def install(source_path, *, check=False):
++    source_path = Path(source_path).expanduser().resolve(strict=True)
++    data = source_path.read_bytes()
++    actual = digest(data)
++    require(actual in (ORIGINAL_SHA256, PATCHED_SHA256),
++            f"Unknown vllm-ascend model source SHA256: {actual}; refusing to modify it")
++    original = original_source(source_path)
++    patched = apply_diff(original, PATCH_PATH.read_bytes())
++    require(digest(patched) == PATCHED_SHA256, "Forward patch SHA256 mismatch")
++    compile(patched, str(source_path), "exec")
++    report = {"source": str(source_path), "source_sha256": actual,
++              "patched_sha256": PATCHED_SHA256,
++              "scope": "CPU source compatibility only; NPU serving and task accuracy require separate validation"}
++    if check or actual == PATCHED_SHA256:
++        report["status"] = "already_patched" if actual == PATCHED_SHA256 else "ready_to_patch"
++        return report
++    backup = source_path.with_name(source_path.name + ".before_pruning_" + ORIGINAL_SHA256[:12] + ".bak")
++    try:
++        with backup.open("xb") as handle:
++            handle.write(original)
++            handle.flush()
++            os.fsync(handle.fileno())
++        shutil.copystat(source_path, backup)
++    except FileExistsError:
++        require(digest(backup.read_bytes()) == ORIGINAL_SHA256, "Existing backup is not the audited original")
++    temporary = None
++    try:
++        with tempfile.NamedTemporaryFile(dir=source_path.parent, prefix=source_path.name + ".pruning_",
++                                         suffix=".tmp", delete=False) as handle:
++            temporary = Path(handle.name)
++            handle.write(patched)
++            handle.flush()
++            os.fsync(handle.fileno())
++        shutil.copystat(source_path, temporary)
++        require(digest(source_path.read_bytes()) == actual, "Model source changed during patch installation")
++        temporary.replace(source_path)
++    finally:
++        if temporary is not None and temporary.exists():
++            temporary.unlink()
++    require(digest(source_path.read_bytes()) == PATCHED_SHA256, "Installed model source SHA256 mismatch")
++    report.update(status="patched", backup=str(backup), source_sha256=PATCHED_SHA256)
++    return report
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--model", required=True, help="Pruned checkpoint directory; read only")
++    parser.add_argument("--ep-size", required=True, type=int, help="Actual expert parallel group size")
++    parser.add_argument("--pipeline-parallel-size", type=int, default=1)
++    parser.add_argument("--source", help="Explicit model.py path, primarily for CPU testing")
++    parser.add_argument("--check", action="store_true", help="Validate both inputs without modifying source")
++    args = parser.parse_args()
++    model = validate_model(args.model, args.ep_size, args.pipeline_parallel_size)
++    report = install(args.source or discover_source(), check=args.check)
++    print(json.dumps({**report, **model}, ensure_ascii=False))
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/patches/vllm_ascend030_heterogeneous_experts.patch b/patches/vllm_ascend030_heterogeneous_experts.patch
+new file mode 100644
+--- /dev/null
++++ b/patches/vllm_ascend030_heterogeneous_experts.patch
+@@ -0,0 +1,106 @@
++diff --git a/vllm_ascend/models/deepseek_v4/model.py b/vllm_ascend/models/deepseek_v4/model.py
++index f65af8f..621d287 100644
++--- a/vllm_ascend/models/deepseek_v4/model.py
+++++ b/vllm_ascend/models/deepseek_v4/model.py
++@@ -23,6 +23,7 @@
++ # See the License for the specific language governing permissions and
++ # limitations under the License.
++ #
+++import copy
++ import math
++ import typing
++ from collections.abc import Callable, Iterable
++@@ -266,6 +267,51 @@ class DeepseekV2MLP(nn.Module):
++         return x
++ 
++ 
+++def _pruning_expert_counts(config):
+++    """Validate the checkpoint layout without changing its shared HF config."""
+++    counts = getattr(config, "num_experts_per_layer", None)
+++    if counts is None:
+++        return None
+++    top_k = config.n_routed_experts
+++    if (not isinstance(top_k, int) or isinstance(top_k, bool)
+++            or not 6 <= top_k <= 256 or config.num_experts_per_tok != 6
+++            or config.num_hidden_layers != 43 or config.num_hash_layers != 3
+++            or not isinstance(counts, (list, tuple))
+++            or any(not isinstance(n, int) or isinstance(n, bool) for n in counts)
+++            or list(counts) != [256] * 3 + [top_k] * 40):
+++        raise ValueError("Pruned DeepSeek-V4 requires [256]*3 + [TopN]*40 experts (6 <= TopN <= 256)")
+++    return list(counts)
+++
+++
+++def _pruning_make_expert_mapping(model, *, config, ckpt_gate_proj_name,
+++                                 ckpt_down_proj_name, ckpt_up_proj_name,
+++                                 num_experts, num_redundant_experts):
+++    counts = _pruning_expert_counts(config)
+++    kwargs = dict(ckpt_gate_proj_name=ckpt_gate_proj_name,
+++                  ckpt_down_proj_name=ckpt_down_proj_name,
+++                  ckpt_up_proj_name=ckpt_up_proj_name,
+++                  num_experts=num_experts, num_redundant_experts=num_redundant_experts)
+++    if counts is None:
+++        return fused_moe_make_expert_params_mapping(model, **kwargs)
+++    if num_redundant_experts or getattr(get_ascend_config(), "mix_placement", False):
+++        raise ValueError("Pruned expert mapping does not support redundant/shared-expert mixing")
+++    layers = list(model.layers)
+++    if len(layers) != len(counts):
+++        raise ValueError("Pruned expert mapping requires PP1 and all 43 model layers")
+++    result = []
+++    for layer_idx, (layer, count) in enumerate(zip(layers, counts)):
+++        if getattr(getattr(layer, "mlp", None), "n_routed_experts", None) != count:
+++            raise ValueError(f"Pruned runtime expert count mismatch at layer {layer_idx}")
+++        kwargs["num_experts"] = count
+++        native = fused_moe_make_expert_params_mapping(model, **kwargs)
+++        if len(native) != count * 3:
+++            raise ValueError(f"Unexpected native expert mapping at layer {layer_idx}")
+++        prefix = f"layers.{layer_idx}.mlp."
+++        result.extend((prefix + param, prefix + weight, expert_id, shard_id)
+++                      for param, weight, expert_id, shard_id in native)
+++    return result
+++
+++
++ class DeepseekV4MoE(nn.Module):
++     def __init__(
++         self,
++@@ -280,6 +326,19 @@ class DeepseekV4MoE(nn.Module):
++         self.tp_rank = get_tensor_model_parallel_rank()
++         layer_idx = int(prefix.split(sep=".")[-2])
++         self.layer_idx = layer_idx
+++        counts = _pruning_expert_counts(config)
+++        if counts is not None:
+++            if (is_draft_layer or parallel_config.enable_eplb
+++                    or parallel_config.eplb_config.num_redundant_experts
+++                    or getattr(get_ascend_config(), "mix_placement", False)
+++                    or parallel_config.pipeline_parallel_size != 1):
+++                raise ValueError("Pruned DeepSeek-V4 requires PP1 without MTP/EPLB/redundant/shared-expert mixing")
+++            if not 0 <= layer_idx < len(counts):
+++                raise ValueError(f"Invalid pruned MoE layer index: {layer_idx}")
+++            if counts[layer_idx] % get_ep_group().device_group.size():
+++                raise ValueError(f"Layer {layer_idx}: experts must divide evenly across EP ranks")
+++            config = copy.copy(config)
+++            config.n_routed_experts = counts[layer_idx]
++         self.routed_scaling_factor = getattr(config, "routed_scaling_factor", 1.5)
++         self.swiglu_limit = getattr(config, "swiglu_limit", None)
++ 
++@@ -1119,8 +1178,9 @@ class AscendDeepseekV4ForCausalLM(nn.Module, SupportsPP, DeepseekV2MixtureOfExpe
++     def get_expert_mapping(self) -> list[tuple[str, str, int, str]]:
++         # Params for weights, fp8 weight scales, fp8 activation scales
++         # (param_name, weight_name, expert_id, shard_id)
++-        return fused_moe_make_expert_params_mapping(
+++        return _pruning_make_expert_mapping(
++             self.model,
+++            config=self.config,
++             ckpt_gate_proj_name="gate_proj",
++             ckpt_down_proj_name="down_proj",
++             ckpt_up_proj_name="up_proj",
++@@ -1148,8 +1208,9 @@ class AscendDeepseekV4ForCausalLM(nn.Module, SupportsPP, DeepseekV2MixtureOfExpe
++ 
++         # Params for weights, fp8 weight scales, fp8 activation scales
++         # (param_name, weight_name, expert_id, shard_id)
++-        expert_params_mapping = fused_moe_make_expert_params_mapping(
+++        expert_params_mapping = _pruning_make_expert_mapping(
++             self.model,
+++            config=self.config,
++             ckpt_gate_proj_name="gate_proj",
++             ckpt_down_proj_name="down_proj",
++             ckpt_up_proj_name="up_proj",
+diff --git a/tests/test_heterogeneous_backend.py b/tests/test_heterogeneous_backend.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_heterogeneous_backend.py
+@@ -0,0 +1,317 @@
++"""CPU tests against AST-isolated functions from the actual patched backend.
++
++Set VLLM_ASCEND030_TEST_SOURCE and VLLM_ROUTED_EXPERTS_TEST_SOURCE to audited
++source fixtures when testing outside the installed vLLM container. No weights,
++GPU/NPU imports, model services, or inference results are used by these tests.
++"""
++
++import ast
++import copy
++import importlib.util
++import json
++import os
++import sys
++import tempfile
++import types
++import typing
++import unittest
++from collections.abc import Callable
++from pathlib import Path
++
++
++UTIL = Path(__file__).resolve().parents[1] / "util"
++sys.path.insert(0, str(UTIL))
++import patch_vllm_ascend030 as installer
++
++
++ROUTED_SOURCE_SHA256 = "68c48e5df0ea4a7cc1f04436b7b9153eb53802ecd9bb55d38db8738508daac6d"
++
++
++def fixture_path(environment, package, relative):
++    explicit = os.environ.get(environment)
++    if explicit:
++        return Path(explicit)
++    try:
++        specification = importlib.util.find_spec(package)
++    except (ImportError, ValueError):
++        specification = None
++    if specification is None or not specification.submodule_search_locations:
++        raise unittest.SkipTest(f"Set {environment} to the audited source fixture")
++    return Path(next(iter(specification.submodule_search_locations))) / relative
++
++
++def configuration():
++    return types.SimpleNamespace(
++        n_routed_experts=16, num_experts_per_layer=[256] * 3 + [16] * 40,
++        num_hidden_layers=43, num_hash_layers=3, num_experts_per_tok=6,
++        hidden_size=8, hidden_act="silu", moe_intermediate_size=4,
++        n_shared_experts=1, vocab_size=260, norm_topk_prob=True,
++        num_attention_heads=8,
++    )
++
++
++class Tensor:
++    def __init__(self, shape, values=None):
++        self.shape = tuple(shape)
++        self.values = values
++
++    def unsqueeze(self, axis):
++        if axis == 0:
++            return Tensor((1, self.shape[0]), [list(self.values)])
++        return Tensor((self.shape[0], 1), [[item] for item in self.values])
++
++    def __add__(self, other):
++        rows = max(self.shape[0], other.shape[0])
++        columns = max(self.shape[1], other.shape[1])
++        values = [[self.values[row % self.shape[0]][column % self.shape[1]]
++                   + other.values[row % other.shape[0]][column % other.shape[1]]
++                   for column in range(columns)] for row in range(rows)]
++        return Tensor((rows, columns), values)
++
++    def __mod__(self, divisor):
++        return Tensor(self.shape, [[item % divisor for item in row] for row in self.values])
++
++
++class Module:
++    def __init__(self):
++        pass
++
++
++def namespace_for(patched, routed_source):
++    """Compile real backend functions; replace only device/layer dependencies."""
++    device_group = types.SimpleNamespace(rank_in_group=0, size=lambda: 16)
++    coordinator = types.SimpleNamespace(device_group=device_group, rank_in_group=0)
++    ascend = types.SimpleNamespace(mix_placement=False)
++    torch = types.SimpleNamespace(
++        arange=lambda size, **kwargs: Tensor((size,), list(range(size))),
++        empty=lambda *shape, **kwargs: Tensor(shape), int32="int32", float32="float32",
++    )
++    namespace = {
++        "copy": copy, "typing": typing, "torch": torch, "Callable": Callable,
++        "nn": types.SimpleNamespace(Module=Module, Parameter=lambda value, **kwargs: value),
++        "get_ep_group": lambda: coordinator,
++        "get_ascend_config": lambda: ascend,
++        "get_tensor_model_parallel_world_size": lambda: 2,
++        "get_tensor_model_parallel_rank": lambda: 0,
++        "ReplicatedLinear": lambda hidden, count, **kwargs: types.SimpleNamespace(weight=Tensor((count, hidden))),
++        "DeepseekV2MLP": lambda **kwargs: types.SimpleNamespace(**kwargs),
++        "FusedMoEFactory": lambda **kwargs: types.SimpleNamespace(**kwargs),
++        "rocm_aiter_ops": types.SimpleNamespace(is_fused_moe_enabled=lambda: False,
++                                                is_fusion_moe_shared_experts_enabled=lambda: False),
++        "get_spec_layer_idx_from_weight_name": lambda config, name: None,
++        "is_pp_missing_parameter": lambda name, model: False,
++        "EplbState": types.SimpleNamespace(
++            build_initial_global_physical_to_logical_map=lambda count, redundant: list(range(count + redundant))),
++        "_test_ep": device_group, "_test_ascend": ascend,
++    }
++    native_tree = ast.parse(routed_source)
++    native_class = next(node for node in native_tree.body
++                        if isinstance(node, ast.ClassDef) and node.name == "RoutedExperts")
++    native_methods = [copy.deepcopy(node) for node in native_class.body
++                      if isinstance(node, ast.FunctionDef)
++                      and node.name in {"make_expert_params_mapping", "build_expert_params_mapping"}]
++    native_class = ast.ClassDef(name="RoutedExperts", bases=[], keywords=[],
++                               body=native_methods, decorator_list=[])
++    tree = ast.parse(patched)
++    nodes = [node for node in tree.body if (
++        isinstance(node, ast.FunctionDef) and node.name.startswith("_pruning_")) or (
++        isinstance(node, ast.ClassDef) and node.name == "DeepseekV4MoE")]
++    causal = next(node for node in tree.body
++                  if isinstance(node, ast.ClassDef) and node.name == "AscendDeepseekV4ForCausalLM")
++    nodes.extend(copy.deepcopy(node) for node in causal.body
++                 if isinstance(node, ast.FunctionDef) and node.name in {"get_expert_mapping", "load_weights"})
++    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
++                             native_class, *nodes], type_ignores=[])
++    ast.fix_missing_locations(module)
++    exec(compile(module, "<actual-patched-model-and-native-mapping>", "exec"), namespace)
++    namespace["fused_moe_make_expert_params_mapping"] = namespace["RoutedExperts"].make_expert_params_mapping
++    return namespace
++
++
++class ModelConfigurationTests(unittest.TestCase):
++    def validate(self, config, ep=16, pp=1):
++        with tempfile.TemporaryDirectory() as directory:
++            path = Path(directory)
++            (path / "config.json").write_text(json.dumps(vars(config)), encoding="utf-8")
++            return installer.validate_model(path, ep, pp)
++
++    def test_supported_layout(self):
++        self.assertEqual(self.validate(configuration())["num_experts_per_layer"], [256] * 3 + [16] * 40)
++
++    def test_bad_ep_and_pp(self):
++        for ep, pp in ((0, 1), (3, 1), (32, 1), (16, 2)):
++            with self.subTest(ep=ep, pp=pp), self.assertRaises(ValueError):
++                self.validate(configuration(), ep, pp)
++
++    def test_bad_counts_and_quantization(self):
++        for field, value in (("num_experts_per_layer", [16] * 43),
++                             ("n_routed_experts", 8),
++                             ("quantization_config", {"quant_method": "fp8"})):
++            config = configuration()
++            setattr(config, field, value)
++            with self.subTest(field=field), self.assertRaises(ValueError):
++                self.validate(config)
++
++    def test_unknown_source_is_unchanged(self):
++        with tempfile.TemporaryDirectory() as directory:
++            source = Path(directory) / "model.py"
++            data = b"# unrelated model implementation\n"
++            source.write_bytes(data)
++            with self.assertRaisesRegex(ValueError, "Unknown.*SHA256"):
++                installer.install(source)
++            self.assertEqual(source.read_bytes(), data)
++            self.assertEqual(list(Path(directory).iterdir()), [source])
++
++
++class PatchedBackendTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        source_path = fixture_path("VLLM_ASCEND030_TEST_SOURCE", "vllm_ascend", "models/deepseek_v4/model.py")
++        native_path = fixture_path("VLLM_ROUTED_EXPERTS_TEST_SOURCE", "vllm",
++                                   "model_executor/layers/fused_moe/routed_experts.py")
++        cls.original = installer.original_source(source_path)
++        cls.patched = installer.apply_diff(cls.original, installer.PATCH_PATH.read_bytes())
++        cls.native = native_path.read_bytes()
++        if installer.digest(cls.native) != ROUTED_SOURCE_SHA256:
++            raise AssertionError("The native RoutedExperts mapping fixture differs from the audited source")
++
++    def setUp(self):
++        self.namespace = namespace_for(self.patched, self.native)
++
++    def make_moe(self, layer, config=None, parallel=None, draft=False):
++        parallel = parallel or types.SimpleNamespace(
++            use_sequence_parallel_moe=False, enable_eplb=False, pipeline_parallel_size=1,
++            eplb_config=types.SimpleNamespace(num_redundant_experts=0))
++        return self.namespace["DeepseekV4MoE"](
++            config or configuration(), parallel, prefix=f"model.layers.{layer}.mlp", is_draft_layer=draft)
++
++    def model(self):
++        counts = configuration().num_experts_per_layer
++        return types.SimpleNamespace(
++            layers=[types.SimpleNamespace(mlp=self.make_moe(layer)) for layer in range(len(counts))],
++            named_parameters=lambda: [])
++
++    def test_pinned_diff_roundtrip(self):
++        self.assertEqual(installer.digest(self.original), installer.ORIGINAL_SHA256)
++        self.assertEqual(installer.digest(self.patched), installer.PATCHED_SHA256)
++        self.assertEqual(installer.apply_diff(self.patched, installer.PATCH_PATH.read_bytes(), reverse=True), self.original)
++        compile(self.patched, "model.py", "exec")
++
++    def test_all_layer_counts_gate_bias_hash_and_global_config(self):
++        config = configuration()
++        before = copy.deepcopy(vars(config))
++        for layer, count in enumerate(config.num_experts_per_layer):
++            with self.subTest(layer=layer):
++                moe = self.make_moe(layer, config)
++                self.assertEqual(moe.n_routed_experts, count)
++                self.assertEqual(moe.n_logical_experts, count)
++                self.assertEqual(moe.n_physical_experts, count)
++                self.assertEqual(moe.n_local_physical_experts, count // 16)
++                self.assertEqual(moe.gate.weight.shape, (count, config.hidden_size))
++                self.assertEqual(moe.experts.num_experts, count)
++                if layer < 3:
++                    self.assertTrue(moe.hash)
++                    self.assertEqual(moe.gate.tid2eid.shape, (config.vocab_size, 6))
++                    self.assertEqual(moe.gate.tid2eid.values[255], [255, 0, 1, 2, 3, 4])
++                    self.assertIsNone(moe.gate.e_score_correction_bias)
++                else:
++                    self.assertFalse(moe.hash)
++                    self.assertIsNone(moe.gate.tid2eid)
++                    self.assertEqual(moe.gate.e_score_correction_bias.shape, (count,))
++        self.assertEqual(vars(config), before)
++
++    def test_both_mapping_entrypoints_and_expert100_loading(self):
++        model = self.model()
++        config = configuration()
++        loaded = []
++
++        def loader(parameter, weight, name, *, shard_id, expert_id, return_success):
++            loaded.append((name, expert_id, shard_id))
++            return True
++
++        parameters = [(f"model.layers.{layer}.mlp.experts.routed_experts.{name}",
++                       types.SimpleNamespace(weight_loader=loader))
++                      for layer in range(43) for name in ("w13_weight", "w2_weight")]
++        target = types.SimpleNamespace(config=config, model=model, num_redundant_experts=0,
++                                       named_parameters=lambda: parameters)
++        mapping = self.namespace["get_expert_mapping"](target)
++        self.assertEqual(len(mapping), (3 * 256 + 40 * 16) * 3)
++        for layer, count in enumerate(config.num_experts_per_layer):
++            prefix = f"layers.{layer}.mlp."
++            entries = [entry for entry in mapping if entry[1].startswith(prefix)]
++            self.assertEqual(len(entries), count * 3)
++            self.assertEqual({entry[2] for entry in entries}, set(range(count)))
++            self.assertTrue(all(entry[0].startswith(prefix + "experts.routed_experts.") for entry in entries))
++        weights = [("model.layers.0.ffn.experts.100.w1.weight", object()),
++                   ("model.layers.42.ffn.experts.15.w2.weight", object())]
++        names = self.namespace["load_weights"](target, weights)
++        self.assertEqual(loaded, [
++            ("model.layers.0.mlp.experts.routed_experts.w13_weight", 100, "w1"),
++            ("model.layers.42.mlp.experts.routed_experts.w2_weight", 15, "w2")])
++        self.assertEqual(names, {entry[0] for entry in loaded})
++
++    def test_original_layout_is_unchanged(self):
++        config = configuration()
++        del config.num_experts_per_layer
++        config.n_routed_experts = 256
++        moe = self.make_moe(0, config)
++        self.assertEqual(moe.n_routed_experts, 256)
++        target = types.SimpleNamespace(config=config, model=types.SimpleNamespace(named_parameters=lambda: []))
++        observed = self.namespace["get_expert_mapping"](target)
++        native = self.namespace["RoutedExperts"].make_expert_params_mapping(
++            target.model, "gate_proj", "down_proj", "up_proj", 256, 0)
++        self.assertEqual(observed, native)
++
++    def test_unsupported_runtime_modes_are_rejected(self):
++        with self.assertRaisesRegex(ValueError, "PP1"):
++            self.make_moe(0, draft=True)
++        for changes in ({"enable_eplb": True}, {"pipeline_parallel_size": 2},
++                        {"eplb_config": types.SimpleNamespace(num_redundant_experts=1)}):
++            parallel = types.SimpleNamespace(
++                use_sequence_parallel_moe=False, enable_eplb=False, pipeline_parallel_size=1,
++                eplb_config=types.SimpleNamespace(num_redundant_experts=0))
++            for name, value in changes.items():
++                setattr(parallel, name, value)
++            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "PP1"):
++                self.make_moe(0, parallel=parallel)
++        self.namespace["_test_ascend"].mix_placement = True
++        with self.assertRaisesRegex(ValueError, "PP1"):
++            self.make_moe(0)
++
++    def test_actual_ep_api_and_invalid_ep(self):
++        # The GroupCoordinator intentionally has no size() method: the backend
++        # must use the device process group's size(), as the original MoE does.
++        self.namespace["_test_ep"].size = lambda: 3
++        with self.assertRaisesRegex(ValueError, "EP ranks"):
++            self.make_moe(0)
++
++    def test_mapping_rejects_missing_layers_or_wrong_layer_count(self):
++        model = self.model()
++        target = types.SimpleNamespace(config=configuration(), model=model)
++        model.layers.pop()
++        with self.assertRaisesRegex(ValueError, "PP1"):
++            self.namespace["get_expert_mapping"](target)
++        model = self.model()
++        model.layers[0].mlp.n_routed_experts = 16
++        target.model = model
++        with self.assertRaisesRegex(ValueError, "mismatch at layer 0"):
++            self.namespace["get_expert_mapping"](target)
++
++    def test_install_backup_idempotence_and_check_only(self):
++        with tempfile.TemporaryDirectory() as directory:
++            source = Path(directory) / "model.py"
++            source.write_bytes(self.original)
++            self.assertEqual(installer.install(source, check=True)["status"], "ready_to_patch")
++            self.assertEqual(source.read_bytes(), self.original)
++            self.assertEqual(len(list(Path(directory).iterdir())), 1)
++            first = installer.install(source)
++            self.assertEqual(first["status"], "patched")
++            self.assertEqual(Path(first["backup"]).read_bytes(), self.original)
++            self.assertEqual(source.read_bytes(), self.patched)
++            second = installer.install(source)
++            self.assertEqual(second["status"], "already_patched")
++            self.assertEqual(len(list(Path(directory).iterdir())), 2)
++
++
++if __name__ == "__main__":
++    unittest.main(verbosity=2)
+diff --git a/loader_validation130_20261226.json b/loader_validation130_20261226.json
+new file mode 100644
+--- /dev/null
++++ b/loader_validation130_20261226.json
+@@ -0,0 +1,531 @@
++{
++  "schema": "heterogeneous-expert-loader-validation-v1",
++  "status": "passed_load_and_single_request",
++  "observed_at_utc": "2026-12-26T10:14:33.494421+00:00",
++  "host": "80.5.25.130",
++  "container": {
++    "name": "dsv4_sfb_test",
++    "id": "7443b7612dcf5e984d3fb050738bed1a8a06b6d76b09df200e3c7d39ced4023c",
++    "image": "quay.io/ascend/verl:v0.10.0-cann9.2.1-torch_npu2.10.0.post7-a3-ubuntu22.04-py3.12-vllm",
++    "image_id": "sha256:0759207ef203f7235f30de7d98b4a43a69322ff1c47008527069da8a9b6d4f15",
++    "state": "running"
++  },
++  "runtime": {
++    "vllm": "0.30.0+empty",
++    "vllm_ascend": "0.30.0.post3.dev16+g7ca06f1da",
++    "backend_path": "/vllm-ascend/vllm_ascend/models/deepseek_v4/model.py",
++    "backend_sha256": "5de2a1aa8fbc66fb788b54f075457110c806e6eab1ee99fb0ed7997c3aa6a328",
++    "backend_backup": "/vllm-ascend/vllm_ascend/models/deepseek_v4/model.py.before_pruning_7fdfedc44a32.bak"
++  },
++  "model": {
++    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/model-top16",
++    "config_sha256": "a06621f06c0f8b095e008ae20ac41bc5e0898ee985a229c14b53cd3ad163a832",
++    "num_experts_per_layer": [
++      256,
++      256,
++      256,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16,
++      16
++    ],
++    "weight_shards": 46,
++    "weights_rewritten_for_fix": false
++  },
++  "configuration": {
++    "npu_count": 16,
++    "tp": 2,
++    "dp": 8,
++    "ep": 16,
++    "pp": 1,
++    "request_concurrency": 1024,
++    "actual_request_count": 1,
++    "selection": ":1",
++    "sampling": {
++      "max_tokens": 512,
++      "seed": 0,
++      "temperature": 1.0,
++      "top_p": 1.0
++    },
++    "routing_capture": false,
++    "hccl_socket_ifname": "enp48s3u1u1",
++    "gloo_socket_ifname": "enp48s3u1u1",
++    "max_num_seqs": 48
++  },
++  "layout": {
++    "workers": 16,
++    "layers_per_worker": 43,
++    "fields": [
++      "num_experts",
++      "num_local_experts",
++      "experts_per_token",
++      "ep_size"
++    ],
++    "expected_per_worker": [
++      [
++        256,
++        16,
++        6,
++        16
++      ],
++      [
++        256,
++        16,
++        6,
++        16
++      ],
++      [
++        256,
++        16,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ],
++      [
++        16,
++        1,
++        6,
++        16
++      ]
++    ],
++    "matching_workers": 16,
++    "worker_names_and_pids": [
++      {
++        "name": "DP0_TP0_EP0",
++        "container_pid": 5821
++      },
++      {
++        "name": "DP0_TP1_EP1",
++        "container_pid": 5822
++      },
++      {
++        "name": "DP1_TP0_EP2",
++        "container_pid": 5814
++      },
++      {
++        "name": "DP1_TP1_EP3",
++        "container_pid": 5818
++      },
++      {
++        "name": "DP2_TP0_EP4",
++        "container_pid": 5791
++      },
++      {
++        "name": "DP2_TP1_EP5",
++        "container_pid": 5812
++      },
++      {
++        "name": "DP3_TP0_EP6",
++        "container_pid": 5813
++      },
++      {
++        "name": "DP3_TP1_EP7",
++        "container_pid": 5817
++      },
++      {
++        "name": "DP4_TP0_EP8",
++        "container_pid": 5790
++      },
++      {
++        "name": "DP4_TP1_EP9",
++        "container_pid": 5811
++      },
++      {
++        "name": "DP5_TP0_EP10",
++        "container_pid": 5819
++      },
++      {
++        "name": "DP5_TP1_EP11",
++        "container_pid": 5820
++      },
++      {
++        "name": "DP6_TP0_EP12",
++        "container_pid": 5750
++      },
++      {
++        "name": "DP6_TP1_EP13",
++        "container_pid": 5785
++      },
++      {
++        "name": "DP7_TP0_EP14",
++        "container_pid": 5751
++      },
++      {
++        "name": "DP7_TP1_EP15",
++        "container_pid": 5784
++      }
++    ]
++  },
++  "acceptance": {
++    "weight_load_completed_workers": 16,
++    "engine_initialization_completed_dp": 8,
++    "health_ready": true,
++    "real_nonempty_result_committed": true,
++    "generation_checks": {
++      "generation_checks": "passed",
++      "dataset_rows": 1319,
++      "selected_rows": 1,
++      "selected_completed": 1,
++      "total_completed_records": 1,
++      "completed_outside_selection": 0,
++      "dataset_sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
++      "validated_route_artifacts": 0,
++      "scope": "generation completeness, dataset identity and optional native route artifacts; no accuracy scoring"
++    },
++    "evaluation_status": "complete",
++    "wrapper_exit_code": 0,
++    "owned_server_processes_removed": true,
++    "port8001_released": true,
++    "container_retained": true
++  },
++  "dataset": {
++    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/data/test.parquet",
++    "sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
++    "rows": 1319,
++    "selected_ids": [
++      0
++    ],
++    "completed_ids": [
++      0
++    ],
++    "sha256_reverified_against_input_file": true
++  },
++  "result": {
++    "path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/responses.jsonl",
++    "sha256": "c6d1d11c20fdb6e5daa37dc42d93ab24585ea5f6bc0b2c8d11a787a0bf762e49",
++    "response_characters": 1993,
++    "evaluation_summary": {
++      "evaluation_id": "84c694a1-e4c2-45c3-b22e-d83e108e4bef",
++      "status": "complete",
++      "scope": "completed_results_only",
++      "full_dataset_size": null,
++      "full_dataset_coverage": null,
++      "ids": [
++        0
++      ],
++      "dataset_sha256": "01f46a287d87d536282749e73450bd6d0c09485d8216e5e9bd386d8e75c45d51",
++      "dataset_identity_status": "consistent_declared_sha256",
++      "dataset_sha256_verified_against_input_files": false,
++      "routed_experts_references": 0,
++      "routed_experts_verified_by_evaluator": false,
++      "input_records_sha256": "72c8d1f5e9d19a098756209ac12c71e849676712c35fc7ce4184c6cb127d5d49",
++      "scorer": {
++        "kind": "default",
++        "callable": "verl.utils.reward_score.default_compute_score"
++      },
++      "execution": "serial; no Ray initialized by this script",
++      "accuracy_definition": "Mean of binary reward scores over evaluated records; null for nonbinary scores",
++      "count": 1,
++      "score_mean": 0.0,
++      "accuracy": 0.0,
++      "correct": 0,
++      "by_data_source": {
++        "openai/gsm8k": {
++          "count": 1,
++          "score_mean": 0.0,
++          "accuracy": 0.0,
++          "correct": 0
++        }
++      },
++      "metrics": {
++        "test_score/openai/gsm8k": 0.0
++      },
++      "input_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/responses.jsonl",
++      "id_source": "file",
++      "details_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/eval.details.jsonl",
++      "summary_path": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/eval.summary.json"
++    },
++    "generation_progress_seconds": 147.78,
++    "timing_scope": "generation progress bar; excludes model startup and subsequent evaluation"
++  },
++  "logs": {
++    "launcher": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/launcher.log",
++    "server": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/vllm_smoke_20261226T100534_260501280.log",
++    "evaluation": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/smoke_eval_20261226T100534_260501280.log",
++    "run_script": "/mnt/share/m00955517/workspaces/dsv4_sfb_readme_test/loader_validation130_20261226T100533_E0M9jm/run.sh",
++    "run_script_sha256": "a5b9bf6714ade70e99f083811ab303b56136ac24c982c3d1a47b597b5e2c9424"
++  },
++  "cleanup_observations": {
++    "shutdown_tracebacks": 6,
++    "all_tracebacks_after_shutdown_started": true,
++    "message": "API output handlers reported EngineDeadError during owned process-group SIGTERM cleanup; resource_tracker also warned about shared resources. Result commit, completeness check and evaluator completed; no serving process or listening port remained."
++  },
++  "shared_resource_authorization": "User explicitly permitted parallel validation with the existing foreign Ray initialization task; no foreign process or container was modified.",
++  "limits": [
++    "Only GSM8K test row 0 and ordinary decoding validated",
++    "Single-row score 0/1; not a full GSM8K accuracy result",
++    "One actual request does not validate HTTP concurrency 1024 throughput or stability",
++    "No routed-expert capture or token-row alignment validation in this test",
++    "No full 1319-row test, training, MTP, EPLB, PP>1 or redundant-expert validation",
++    "Host 124 was not revalidated"
++  ]
++}

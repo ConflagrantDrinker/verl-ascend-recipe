@@ -1,0 +1,165 @@
+diff --git a/README_gsm8k_single_node.md b/README_gsm8k_single_node.md
+index 9c0194d..09d1e7a 100644
+--- a/README_gsm8k_single_node.md
++++ b/README_gsm8k_single_node.md
+@@ -72,7 +72,7 @@ export RUN_DIR=/mnt/share/m00955517/outputs/model-pruning/gsm8k-native-top16-run
+ | `01` | `GSM8K_DATASET_PATH`、`DATA_DIR`、检查用 `PROMPT_LENGTH` |
+ | `02` | `COLLECTION_RESULTS`、`COLLECTION_SELECTION`、`RESUME_PATH`、`ROUTES_DIR`、服务并行及采样参数 |
+ | `03` | `TOP_N`、`OUTPUT_MODEL`、`FREQUENCY_DIR`，与采集一致的结果路径和选择 |
+-| `04` | 与裁剪一致的目标路径，`SMOKE_SELECTION`、`SMOKE_RESULTS`、`TEST_EVAL_PREFIX`，独立的服务与采样参数 |
++| `04` | 与裁剪一致的目标路径，`SMOKE_SELECTION`、`SMOKE_RESULTS`、`TEST_EVAL_PREFIX`、`REQUEST_CONCURRENCY`，独立的服务与采样参数 |
+ 
+ `TOP_N=16`、`OUTPUT_MODEL=$RUN_DIR/model-top${TOP_N}` 的默认值仅在 `03`、`04` 设置。子脚本不会把变量传回父 Shell；改用 Top32 等目标时，向两个阶段传相同值，或在外层 `export TOP_N=32`、`export OUTPUT_MODEL=...`。
+ 
+@@ -153,7 +153,7 @@ python3 "$PROJECT_ROOT/util/main_generation_server.py" \
+ | `COLLECTION_RESULTS` | `--output` | `$RUN_DIR/train_responses.jsonl`，已有文件自动续跑 |
+ | `RESUME_PATH` | `--resume-path` | `null`，可额外导入另一份 checkpoint |
+ | `ROUTES_DIR` | `--routes-dir` | `$RUN_DIR/routed_experts`，完整响应存放位置 |
+-| `REQUEST_CONCURRENCY` | `--request-concurrency` | `02` 默认值 `1024`；Python CLI 默认 `1`，设为 `1` 恢复严格串行 |
++| `REQUEST_CONCURRENCY` | `--request-concurrency` | `02`、`04` 默认值 `1024`；Python CLI 默认 `1`，设为 `1` 恢复严格串行 |
+ 
+ ```bash
+ # 结果 ID 保持原始行位置 0、3、10。
+@@ -235,6 +235,8 @@ TOP_N=16 bash "$PROJECT_ROOT/script/04_test_pruned.sh"
+ 
+ `04` 调用同一个 `main_generation_server.py`，由 Python 默认在 8001 端口启动裁剪模型，不开启路由返回。`SMOKE_SELECTION` 默认 `null`，选择完整 `test.parquet`（标准 GSM8K test 为 1319 题）。生成器逐题增量保存，返回前清理自身服务，脚本随后评分，保留完整 test 的 SHA256 和原始行 ID。已有前 8 题的结果也可沿用默认结果文件续跑；通过数据集与生成参数校验后，仅补全尚未完成的题目。
+ 
++`04` 的客户端 HTTP 并发由 `REQUEST_CONCURRENCY` 控制，默认 `1024`，可用 `REQUEST_CONCURRENCY=1 bash "$PROJECT_ROOT/script/04_test_pruned.sh"` 恢复严格串行。它与默认 `MAX_NUM_SEQS=48` 的引擎调度序列上限、DP8 的服务端推理组数含义不同。请求按选中原始 ID 的顺序发起，单个写入者按完成顺序提交结果；并发不改变原始 ID、每题 `n=1` 或按已提交 ID 跳过的续跑规则。默认并发 `1024` 的实际吞吐收益需按部署测量。
++
+ 调整 Top n 时须重新匹配专家并行：例如 Top8 不应沿用 EP16，可在 `04` 配置 `NPU_COUNT=8 TP_SIZE=2 DP_SIZE=4 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7`。这不改变源模型采集阶段的 16 设备配置。具体布局仍须满足所用 Ascend 内核约束。
+ 
+ 若只需前 8 题做冒烟测试，可显式限制范围并使用独立结果文件；该分数不代表完整 GSM8K 准确率：
+diff --git a/script/04_test_pruned.sh b/script/04_test_pruned.sh
+index 5ced03a..d3fabba 100644
+--- a/script/04_test_pruned.sh
++++ b/script/04_test_pruned.sh
+@@ -20,6 +20,7 @@ export RESPONSE_LENGTH="${RESPONSE_LENGTH:-512}"
+ export MAX_MODEL_LEN="${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}"
+ export MAX_NUM_BATCHED_TOKENS="${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}"
+ export MAX_NUM_SEQS="${MAX_NUM_SEQS:-48}"
++export REQUEST_CONCURRENCY="${REQUEST_CONCURRENCY:-1024}"
+ export GPU_MEMORY_UTILIZATION="${GPU_MEMORY_UTILIZATION:-0.8}"
+ export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}"
+ export PYTORCH_NPU_ALLOC_CONF="${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}"
+@@ -50,6 +51,7 @@ python3 "$UTIL_DIR/main_generation_server.py" \
+   --max-model-len "$MAX_MODEL_LEN" \
+   --max-num-batched-tokens "$MAX_NUM_BATCHED_TOKENS" \
+   --max-num-seqs "$MAX_NUM_SEQS" \
++  --request-concurrency "$REQUEST_CONCURRENCY" \
+   --gpu-memory-utilization "$GPU_MEMORY_UTILIZATION" \
+   --output "$SMOKE_RESULTS" \
+   --selection "$SMOKE_SELECTION" \
+diff --git a/script/README_scripts_zh.md b/script/README_scripts_zh.md
+index ae6c4c9..9f15733 100644
+--- a/script/README_scripts_zh.md
++++ b/script/README_scripts_zh.md
+@@ -2,7 +2,7 @@
+ 
+ 本文解释 00—04 脚本中每条非空行。表格行号与当前文件物理行号一致；空行只分隔代码。脚本必须在具有兼容 vLLM / vLLM-Ascend 的 Ascend 容器内执行。共享配置与数据预处理保持原有行为；02—04 改为原生 HTTP 路由采集与裁剪。
+ 
+-执行顺序：01 准备 GSM8K → 02 启动原模型服务、逐题保存回答及原生路由 → 03 统计已提交样例并裁剪 → 04 启动裁剪模型并测试。默认是单机 16 个逻辑 NPU、TP2/DP8/EP16/PP1；EP 由 vLLM 在 TP×DP 设备上组成，不再传入旧 verl 的 EP_SIZE。`02` 的客户端并发由 `REQUEST_CONCURRENCY` 控制，默认值为 `1024`；DP8 不是 HTTP 请求数。Python CLI 的 `--request-concurrency` 默认 `1`，`04` 仍使用该默认值。
++执行顺序：01 准备 GSM8K → 02 启动原模型服务、逐题保存回答及原生路由 → 03 统计已提交样例并裁剪 → 04 启动裁剪模型并测试。默认是单机 16 个逻辑 NPU、TP2/DP8/EP16/PP1；EP 由 vLLM 在 TP×DP 设备上组成，不再传入旧 verl 的 EP_SIZE。`02`、`04` 的客户端并发由 `REQUEST_CONCURRENCY` 控制，默认值均为 `1024`；DP8 不是 HTTP 请求数。Python CLI 的 `--request-concurrency` 默认仍为 `1`。
+ 
+ SOURCE_MODEL 和 RUN_DIR 必须在父 Shell 中导出且非空；DATA_DIR 默认 RUN_DIR/data。00 只设置共用路径，阶段参数留在各自脚本。不同阶段通过 bash 启动时，内部 export 不会传回父 Shell；需要跨阶段共享的 COLLECTION_RESULTS、COLLECTION_SELECTION、TOP_N、OUTPUT_MODEL 请先在外层导出。
+ 
+@@ -201,6 +201,8 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ 
+ 本阶段先检查裁剪模型，再由 main_generation_server.py 校验所选测试数据、按需启动裁剪模型服务并逐题测试。没有 --capture-routed-experts，因此托管服务不开启路由返回；生成完成并清理服务后离线评测。
+ 
++客户端默认维持最多 `1024` 个在途 HTTP 请求，可设置 `REQUEST_CONCURRENCY=1` 恢复严格串行。请求按选中原始 ID 的顺序发起，完成后由单个写入者按完成顺序提交；原始 ID 与按已提交 ID 续跑的规则不变。此窗口与 `MAX_NUM_SEQS=48` 的引擎序列上限及 DP8 的推理组数不同，实际吞吐需测量。
++
+ | 行号 | 原始行 | 说明 |
+ | --- | --- | --- |
+ | 1 | <code>#!/usr/bin/env bash</code> | 直接执行时通过 PATH 寻找 Bash；显式 bash 调用时由该解释器执行。 |
+@@ -222,46 +224,48 @@ Shell 常用语法：set -euo pipefail 使未处理错误和未设变量通常
+ | 19 | <code>export RESPONSE_LENGTH=&quot;${RESPONSE_LENGTH:-512}&quot;</code> | 设置每题最大生成 token 数，默认 512；非空外层值优先。 |
+ | 20 | <code>export MAX_MODEL_LEN=&quot;${MAX_MODEL_LEN:-$((PROMPT_LENGTH + RESPONSE_LENGTH))}&quot;</code> | 设置提示加回答的总 token 长度上限，默认两项预算之和；非空外层值优先。 |
+ | 21 | <code>export MAX_NUM_BATCHED_TOKENS=&quot;${MAX_NUM_BATCHED_TOKENS:-$MAX_MODEL_LEN}&quot;</code> | 设置引擎每次调度的 token 预算，默认 MAX_MODEL_LEN；非空外层值优先。 |
+-| 22 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48，不改变客户端逐题提交方式；非空外层值优先。 |
+-| 23 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
+-| 24 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
+-| 25 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
+-| 26 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8001}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
+-| 27 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
+-| 28 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
+-| 29 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 30 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
+-| 31 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
+-| 33 | <code>test -f &quot;$DATA_DIR/test.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
+-| 34 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; model &#92;</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
+-| 35 | <code>  --model &quot;$OUTPUT_MODEL&quot; --top-k &quot;$TOP_N&quot;</code> | 指定待检查的裁剪模型目录及预期学习型层专家数。此处只校验模型产物，不启动服务。 |
+-| 36 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
+-| 38 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
+-| 39 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
+-| 40 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
+-| 41 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
+-| 42 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
+-| 43 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
+-| 44 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
+-| 45 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端仍按原始 ID 逐题请求。 |
+-| 46 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
+-| 47 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
+-| 48 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
+-| 49 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
+-| 50 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
+-| 51 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
+-| 52 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot; &#92;</code> | 传入 vLLM 引擎并发序列上限，默认 48，不改变客户端逐题提交方式。 |
+-| 53 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
+-| 54 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
+-| 55 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
+-| 56 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
+-| 57 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
+-| 58 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
+-| 60 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
+-| 61 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
+-| 62 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
+-| 63 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
+-| 64 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
+-| 65 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
+-| 66 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
+-| 67 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 22 | <code>export MAX_NUM_SEQS=&quot;${MAX_NUM_SEQS:-48}&quot;</code> | 设置引擎并发序列上限，默认 48；客户端在途 HTTP 请求数由 REQUEST_CONCURRENCY 控制，二者含义不同；非空外层值优先。 |
++| 23 | <code>export REQUEST_CONCURRENCY=&quot;${REQUEST_CONCURRENCY:-1024}&quot;</code> | 设置客户端最大在途 HTTP 请求数，默认 1024；非空外层值优先，设为 1 恢复严格串行。窗口有界，由单个写入者提交完成结果后补位。 |
++| 24 | <code>export GPU_MEMORY_UTILIZATION=&quot;${GPU_MEMORY_UTILIZATION:-0.8}&quot;</code> | 设置 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名；非空外层值优先。 |
++| 25 | <code>export ASCEND_RT_VISIBLE_DEVICES=&quot;${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15}&quot;</code> | 设置当前进程可见的逻辑 NPU，默认 0 到 15；拓扑变化时应同步设置；非空外层值优先。 |
++| 26 | <code>export PYTORCH_NPU_ALLOC_CONF=&quot;${PYTORCH_NPU_ALLOC_CONF:-expandable_segments:True}&quot;</code> | 设置 torch-npu 内存分配策略，默认 expandable_segments:True；非空外层值优先。 |
++| 27 | <code>export VLLM_PORT=&quot;${VLLM_PORT:-8001}&quot;</code> | 设置本地服务端口，02 默认 8000、04 默认 8001；非空外层值优先。 |
++| 28 | <code>export SERVER_START_TIMEOUT=&quot;${SERVER_START_TIMEOUT:-1800}&quot;</code> | 设置最长服务就绪等待秒数，默认 1800；非空外层值优先。 |
++| 29 | <code>export SERVED_MODEL_NAME=&quot;${SERVED_MODEL_NAME:-pruning-model}&quot;</code> | 设置 HTTP API 模型名，默认 pruning-model；与权重目录路径分开；非空外层值优先。 |
++| 30 | <code>export TEMPERATURE=&quot;${TEMPERATURE:-1.0}&quot;</code> | 设置采样温度，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 31 | <code>export TOP_P=&quot;${TOP_P:-1.0}&quot;</code> | 设置 top-p 采样阈值，默认 1.0；续跑应保持相同；非空外层值优先。 |
++| 32 | <code>export SEED=&quot;${SEED:-0}&quot;</code> | 设置服务与请求种子，默认 0；不保证跨版本数值完全一致；非空外层值优先。 |
++| 34 | <code>test -f &quot;$DATA_DIR/test.parquet&quot;</code> | 检查所需输入文件存在；缺失时结束阶段。 |
++| 35 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; model &#92;</code> | 在启动推理前核对裁剪模型结构，避免对目标不符或分片不全的产物启动服务。 |
++| 36 | <code>  --model &quot;$OUTPUT_MODEL&quot; --top-k &quot;$TOP_N&quot;</code> | 指定待检查的裁剪模型目录及预期学习型层专家数。此处只校验模型产物，不启动服务。 |
++| 37 | <code>stamp=&quot;$(date -u +%Y%m%dT%H%M%S_%N)&quot;</code> | 生成 UTC 时间戳和纳秒后缀，区分本次日志及默认频次目录。 |
++| 39 | <code># Select against the complete test file; preserve its IDs and full-file SHA256.</code> | 注释：从完整 test 文件选择样例，保留切片前原始 ID，指纹仍对应整份 test 文件。 |
++| 40 | <code>python3 &quot;$UTIL_DIR/main_generation_server.py&quot; &#92;</code> | 运行生成入口：先校验数据和 checkpoint，按需启动并等待裁剪模型服务，逐题 n=1 非流式生成并 fsync 保存 JSONL；结束或失败均清理自有服务。 |
++| 41 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; &#92;</code> | 指定完整 Parquet，保留完整文件指纹和切片前原始行 ID。 |
++| 42 | <code>  --model &quot;$OUTPUT_MODEL&quot; &#92;</code> | 指定裁剪模型路径，Python 用它启动待测服务，并记录结果中的模型身份以校验续跑。 |
++| 43 | <code>  --served-model-name &quot;$SERVED_MODEL_NAME&quot; &#92;</code> | 设置 HTTP 请求/服务的模型名，二者必须一致。 |
++| 44 | <code>  --npu-count &quot;$NPU_COUNT&quot; &#92;</code> | 传入本次托管服务的逻辑 NPU 总数；Python 要求它等于 TP×DP×PP，并与可见设备数一致。 |
++| 45 | <code>  --tensor-parallel-size &quot;$TP_SIZE&quot; &#92;</code> | 传入张量并行度，默认每个推理实例使用 2 个设备。 |
++| 46 | <code>  --data-parallel-size &quot;$DP_SIZE&quot; &#92;</code> | 传入数据并行度，默认 8 个 TP2 推理实例；客户端按选中原始 ID 顺序发起请求，在途请求数由 REQUEST_CONCURRENCY 控制。 |
++| 47 | <code>  --pipeline-parallel-size &quot;$PP_SIZE&quot; &#92;</code> | 传入流水线并行度；当前采集流程要求为 1。 |
++| 48 | <code>  --server-port &quot;$VLLM_PORT&quot; &#92;</code> | 传入 Python 启动的本地 HTTP 服务端口；端口占用时失败，不接管已有服务。 |
++| 49 | <code>  --server-log &quot;$RUN_DIR/vllm_smoke_${stamp}.log&quot; &#92;</code> | 把本次托管 vLLM 服务的标准输出和错误写入独立服务日志，使用时间戳区分运行。 |
++| 50 | <code>  --server-start-timeout &quot;$SERVER_START_TIMEOUT&quot; &#92;</code> | 传入服务最长就绪等待秒数；提前退出或超时均报错，并清理本次服务进程组。 |
++| 51 | <code>  --max-model-len &quot;$MAX_MODEL_LEN&quot; &#92;</code> | 传入提示加回答的总 token 长度上限，默认 1024。 |
++| 52 | <code>  --max-num-batched-tokens &quot;$MAX_NUM_BATCHED_TOKENS&quot; &#92;</code> | 传入 vLLM 每次调度的 token 预算，默认与 MAX_MODEL_LEN 相同。 |
++| 53 | <code>  --max-num-seqs &quot;$MAX_NUM_SEQS&quot; &#92;</code> | 传入 vLLM 引擎并发序列上限，默认 48；客户端 HTTP 窗口默认 1024，服务端仍按自身调度预算执行。 |
++| 54 | <code>  --request-concurrency &quot;$REQUEST_CONCURRENCY&quot; &#92;</code> | 将客户端有界请求并发传给生成器；CLI 自身默认 1，04 默认传入 1024。按选择顺序发起、按完成顺序逐题保存，记录中的原始 ID 保持不变。 |
++| 55 | <code>  --gpu-memory-utilization &quot;$GPU_MEMORY_UTILIZATION&quot; &#92;</code> | 传入 vLLM 设备内存利用率，默认 0.8；Ascend 后端沿用该参数名。 |
++| 56 | <code>  --output &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定测试回答 JSONL；已有文件先校验，再跳过已完成 ID，不重复覆盖旧记录。 |
++| 57 | <code>  --selection &quot;$SMOKE_SELECTION&quot; &#92;</code> | 按原始行位置选择样例；null 为全量，生成结果仍保留原始 ID。 |
++| 58 | <code>  --temperature &quot;$TEMPERATURE&quot; --top-p &quot;$TOP_P&quot; &#92;</code> | 设置测试采样温度和 top-p 阈值；与参考结果比较时应保持一致。 |
++| 59 | <code>  --max-tokens &quot;$RESPONSE_LENGTH&quot; --seed &quot;$SEED&quot; &#92;</code> | 设置每题最大输出 token 数及请求种子；续跑时与已有测试记录核对。 |
++| 60 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
++| 62 | <code>python3 &quot;$UTIL_DIR/check_pruning_artifacts.py&quot; generation &#92;</code> | 离线检查测试回答是否完整覆盖所选样例，不启动推理。 |
++| 63 | <code>  --dataset &quot;$DATA_DIR/test.parquet&quot; --results &quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定完整 test 文件和测试结果，用于核对数据集 SHA256、ID 与回答结构。 |
++| 64 | <code>  --selection &quot;$SMOKE_SELECTION&quot;</code> | 要求所选原始 ID 均已有结果；本阶段没有 `--require-routes`，不要求专家路由文件。 |
++| 65 | <code>python3 &quot;$UTIL_DIR/main_eval.py&quot; &#92;</code> | 执行原有 verl GSM8K 规则评测，仍使用 Hydra 参数。 |
++| 66 | <code>  data.path=&quot;$SMOKE_RESULTS&quot; &#92;</code> | 指定评分结果 JSONL，实际题数以成功保存记录为准。 |
++| 67 | <code>  +data.details_path=&quot;$TEST_EVAL_PREFIX.details.jsonl&quot; &#92;</code> | 新增 Hydra 逐题评分明细 JSONL 输出路径。 |
++| 68 | <code>  +data.summary_path=&quot;$TEST_EVAL_PREFIX.summary.json&quot; &#92;</code> | 新增 Hydra 评分汇总 JSON 输出路径，包含实际 count、correct、accuracy 等。 |
++| 69 | <code>  2&gt;&amp;1 &#124; tee &quot;$RUN_DIR/smoke_eval_${stamp}.log&quot;</code> | 合并标准错误与输出，同时显示并写日志；pipefail 保留客户端/评测失败。 |
